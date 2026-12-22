@@ -6,6 +6,9 @@
 //!
 //! `--software` selects the CPU adapter (lavapipe on Linux, WARP on Windows): works without a GPU.
 
+// Release builds on Windows open no console window, so --bench and startup errors print nothing there.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};

@@ -1,0 +1,61 @@
+# A tag such as v0.1.0 builds the archives and puts them in a draft release.
+# A manual run only builds and tests.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.ref_type == 'tag'
+        run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "CadGlance $GITHUB_REF_NAME" --generate-notes
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04 # an old glibc, so that the app starts on older distributions
+            target: linux-x86_64
+          - os: windows-latest
+            target: windows-x86_64
+            rustflags: -C target-feature=+crt-static # no Visual C++ runtime to install
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release --locked --features desktop
+      - run: cargo build --release --locked --features desktop
+      - name: Package
+        run: |
+          name="cadglance-${GITHUB_REF_NAME//\//-}-$TARGET"
+          mkdir "$name" dist
+          cp README.md "$name"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/cadglance{,-web,-stat}.exe "$name"
+            7z a "dist/$name.zip" "$name"
+          else
+            cp target/release/cadglance{,-web,-stat} assets/cadglance.{svg,desktop} "$name"
+            tar czf "dist/$name.tar.gz" "$name"
+          fi
+          ls -l "$name" dist
+      - if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber

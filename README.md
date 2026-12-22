@@ -4,6 +4,12 @@ CadGlance opens `.dwg` files and shows their layouts. You can pan, zoom, show an
 
 It has two viewers with the same features: a desktop app and a web page served on your computer.
 
+## Download
+
+The [releases](https://github.com/mirko-laruina/cadglance/releases) have an archive for Linux and one for Windows (64-bit x86). Extract it and start `cadglance`.
+
+The Windows programs are not signed: SmartScreen can show a warning at the first start.
+
 ## Build
 
 Requires [Rust](https://rustup.rs) 1.88 or later.

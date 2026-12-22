@@ -12,8 +12,12 @@ wgpu = { version = "27.0.1", optional = true }
 # Glyph rasterization for the text atlas (same version egui already uses).
 ab_glyph = { version = "0.2.32", optional = true }
 
+[target.'cfg(windows)'.build-dependencies]
+# Puts the icon in the .exe files.
+winresource = { version = "0.1.34", optional = true }
+
 [features]
-desktop = ["dep:eframe", "dep:rfd", "dep:wgpu", "dep:ab_glyph"]
+desktop = ["dep:eframe", "dep:rfd", "dep:wgpu", "dep:ab_glyph", "dep:winresource"]
 
 [[bin]]
 name = "cadglance"
