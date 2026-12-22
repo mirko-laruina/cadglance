@@ -14,6 +14,10 @@ It has two viewers with the same features: a desktop app and a web page served o
 
 The [releases](https://github.com/mirko-laruina/cadglance/releases) have an archive for Linux and one for Windows (64-bit x86). Extract it and start `cadglance`.
 
+On Linux you can also download the `.AppImage`, a single file with the desktop app: make it executable (`chmod +x`) and start it.
+
+The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36).
+
 The Windows programs are not signed: SmartScreen can show a warning at the first start.
 
 ## Build
