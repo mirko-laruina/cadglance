@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::aci::aci_rgb;
-use crate::curves::{arc_points, bulge_arc, bulged, ellipse_points, interpolate_fit, nurbs_points};
+use crate::curves::{arc_points, bulge_arc, bulged, ellipse_points, interpolate_fit, leader_points, nurbs_points};
 use crate::drawing::Drawing;
 use crate::entities::{Entity, Kind, P2, Text};
 use crate::hatch;
 use crate::objects::Color;
 use crate::pick::SnapKind;
-use crate::text::{clean_text, json_str, mtext_paragraphs};
+use crate::text::{clean_text, json_str, mtext_paragraphs, tolerance_text};
 
 /// 2D affine transform: x' = a x + c y + e, y' = b x + d y + f.
 pub type Xf = [f64; 6];
@@ -713,6 +713,52 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                 if !closed {
                     s.snaps.extend([*a, *b].map(|p| (p, SnapKind::End, s.lay)));
                 }
+            }
+        }
+        Kind::Leader { pts, spline, arrow, arrow_size, dimstyle } => {
+            let path = leader_points(pts, *spline);
+            if *spline {
+                s.curve(&path, c);
+                s.snaps.extend([path.first(), path.last()].into_iter().flatten().map(|p| (*p, SnapKind::End, s.lay)));
+            } else {
+                s.polyline(&path, false, c);
+            }
+            if let (true, [tip, next, ..]) = (arrow, &path[..]) {
+                let (dx, dy) = (next[0] - tip[0], next[1] - tip[1]);
+                let k = d.dim_size(*arrow_size, *dimstyle, |s| s.arrow_size) / dx.hypot(dy);
+                if k.is_finite() {
+                    // shortcut: always AutoCAD's default arrowhead, closed and filled, 3 times as long as wide
+                    let (x, y, w) = (tip[0] + dx * k, tip[1] + dy * k, k / 6.0);
+                    s.fill.extend([*tip, [x - dy * w, y + dx * w], [x + dy * w, y - dx * w]]);
+                    s.fill_cols.extend([c; 3]);
+                }
+            }
+        }
+        // shortcut: lines only, in the color of the entity; the colors, caps and fill of the MLINESTYLE are not read
+        Kind::MLine { segs, .. } => segs.iter().for_each(|[a, b]| s.line(*a, *b, c)),
+        Kind::Tolerance { insert, x_dir, height, value, dimstyle } => {
+            let v = tolerance_text(value);
+            if !v.is_empty() {
+                s.texts.push(TextItem {
+                    batch: 0,
+                    kind: 1,
+                    pos: *insert,
+                    align: *insert,
+                    height: d.dim_size(*height, *dimstyle, |s| s.text_height),
+                    rotation: x_dir[1].atan2(x_dir[0]),
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    halign: 0,
+                    valign: 0,
+                    attachment: 4, // middle left
+                    width: 0.0,
+                    color: c,
+                    id: s.cur,
+                    layer: s.lay,
+                    value: v,
+                    style: 0,
+                    para: Vec::new(),
+                });
             }
         }
         Kind::Solid { corners, extrusion } => {

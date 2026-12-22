@@ -123,6 +123,47 @@ pub fn mtext_paragraphs(s: &str) -> (String, Vec<u8>) {
     (text, aligns)
 }
 
+/// Text of a TOLERANCE, one line per frame: `%%v` divides the boxes, `^J` the frames, and the letters
+/// in the `gdt` font are symbols. The symbols become words: common fonts do not have them.
+pub fn tolerance_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.to_ascii_lowercase().find("\\fgdt;") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 6..];
+        let end = rest.find('}').unwrap_or(rest.len());
+        for c in rest[..end].chars() {
+            out.push_str(match c {
+                'a' => "angularity",
+                'b' => "perpendicularity",
+                'c' => "flatness",
+                'd' => "surface profile",
+                'e' => "circularity",
+                'f' => "parallelism",
+                'g' => "cylindricity",
+                'h' => "circular runout",
+                'i' => "symmetry",
+                'j' => "position",
+                'k' => "line profile",
+                'l' => "(L)",
+                'm' => "(M)",
+                'n' => "Ø",
+                'p' => "(P)",
+                'r' => "concentricity",
+                's' => "(S)",
+                't' => "total runout",
+                'u' => "straightness",
+                _ => "?",
+            });
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    let lines = clean_mtext(&out.replace("%%v", "|").replace("%%V", "|").replace("^J", "\n"));
+    let boxes = |l: &str| l.split('|').map(str::trim).filter(|b| !b.is_empty()).collect::<Vec<_>>().join(" | ");
+    lines.lines().map(boxes).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 /// JSON string literal.
 pub fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -147,6 +188,12 @@ mod tests {
     #[test]
     fn text_codes() {
         assert_eq!(clean_text("%%c10 %%d %%p0.1 %%uX%%u 100%%%"), "Ø10 ° ±0.1 X 100%");
+    }
+
+    #[test]
+    fn tolerance_frames() {
+        let s = "{\\Fgdt;j}%%v{\\Fgdt;n}0.08{\\Fgdt;m}%%v%%vA%%v%%v^J{\\Fgdt;f}%%v0.1%%v%%vB";
+        assert_eq!(tolerance_text(s), "position | Ø0.08(M) | A\nparallelism | 0.1 | B");
     }
 
     #[test]

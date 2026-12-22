@@ -2,12 +2,12 @@
 //! Values are in block coordinates; each carries a kind so the viewer can map it to world
 //! coordinates: "pt" (point), "len" (length), "area", "ang" (degrees), "num", "text".
 
-use crate::curves::{bulged, interpolate_fit, nurbs_points};
+use crate::curves::{bulged, interpolate_fit, leader_points, nurbs_points};
 use crate::drawing::Drawing;
 use crate::entities::{Kind, P2};
 use crate::hatch;
 use crate::objects::Color;
-use crate::text::{clean_mtext, clean_text, json_str};
+use crate::text::{clean_mtext, clean_text, json_str, tolerance_text};
 
 use InfoValue as V;
 
@@ -129,6 +129,31 @@ pub fn entity_details(d: &Drawing, h: u64) -> Option<EntityInfo> {
                 v.push(("Start", V::Pt(*a)));
                 v.push(("End", V::Pt(*b)));
             }
+        }
+        Kind::Leader { pts, spline, .. } => {
+            let p = leader_points(pts, *spline);
+            v.push(("Vertices", V::Num(pts.len() as f64)));
+            v.push(("Path", V::Text(if *spline { "spline" } else { "straight" }.into())));
+            v.push(("Length", V::Len(length(&p))));
+            if let (Some(a), Some(b)) = (p.first(), p.last()) {
+                v.push(("Start", V::Pt(*a)));
+                v.push(("End", V::Pt(*b)));
+            }
+        }
+        Kind::MLine { closed, pts, .. } => {
+            let p = bulged(pts, &[], *closed, tol);
+            v.push(("Vertices", V::Num(pts.len() as f64)));
+            v.push(("Closed", V::Text(if *closed { "yes" } else { "no" }.into())));
+            v.push(("Length", V::Len(length(&p))));
+            if let Some(first) = pts.first() {
+                v.push(("First vertex", V::Pt(*first)));
+            }
+        }
+        Kind::Tolerance { insert, x_dir, height, value, dimstyle } => {
+            v.push(("Text", V::Text(tolerance_text(value))));
+            v.push(("Position", V::Pt(*insert)));
+            v.push(("Height", V::Len(d.dim_size(*height, *dimstyle, |s| s.text_height))));
+            v.push(("Rotation", V::Ang(deg(x_dir[1].atan2(x_dir[0])))));
         }
         Kind::Hatch { solid, paths, pattern, extrusion } => {
             let loops = hatch::loops(paths, tol);

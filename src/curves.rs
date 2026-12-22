@@ -132,6 +132,15 @@ pub fn nurbs_points(degree: usize, knots: &[f64], ctrl: &[P2], weights: &[f64]) 
     Some(out)
 }
 
+/// Path of a LEADER: straight between its points, or a spline through them.
+pub fn leader_points(pts: &[P2], spline: bool) -> Vec<P2> {
+    spline
+        .then(|| interpolate_fit(pts, [[0.0; 2]; 2], 0, false))
+        .flatten()
+        .and_then(|(k, c)| nurbs_points(3, &k, &c, &[]))
+        .unwrap_or_else(|| pts.to_vec())
+}
+
 fn find_span(n_ctrl: usize, p: usize, u: f64, knots: &[f64]) -> usize {
     if u >= knots[n_ctrl] {
         return n_ctrl - 1;

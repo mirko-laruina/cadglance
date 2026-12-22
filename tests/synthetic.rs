@@ -4,6 +4,7 @@ use cadglance::crc::crc8;
 use cadglance::drawing::Drawing;
 use cadglance::entities::Kind;
 use cadglance::geom::Scene;
+use cadglance::info::entity_details;
 use cadglance::pick::{Picker, SnapKind, apply};
 use cadglance::sheet::{Window, sheets};
 
@@ -21,6 +22,16 @@ const SIDE_VIEW: u64 = 0x43;
 const LAYOUT: u64 = 0x50;
 const EMPTY_SPACE: u64 = 0x51;
 const EMPTY_LAYOUT: u64 = 0x52;
+
+// The second drawing, with `LAYER` and `MODEL_SPACE` too.
+const DIMSTYLE: u64 = 0x18;
+const LEADER: u64 = 0x21;
+const CURVED_LEADER: u64 = 0x22;
+const MLINE: u64 = 0x23;
+const TOLERANCE: u64 = 0x24;
+const POLYLINE: u64 = 0x25;
+const VERTEX: u64 = 0x26; // and the next 3
+const SEQEND: u64 = 0x2A;
 
 /// Bit writer (spec ch. 2), most significant bit first.
 #[derive(Default)]
@@ -169,6 +180,98 @@ fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
     entity(7, handle, owner, 0, d, &[(5, block)])
 }
 
+/// Dimension style at scale 2, up to the text height: arrows of 2.5 and texts of 3.5, before the scale.
+fn dim_style() -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bl(0); // reactors
+    d.tv("NOTES");
+    d.b(false);
+    d.bs(0);
+    d.b(false);
+    d.tv(""); // DIMPOST, DIMAPOST
+    d.tv("");
+    [2.0, 2.5].into_iter().for_each(|v| d.bd(v));
+    [0.0; 7].into_iter().for_each(|v| d.bd(v)); // DIMEXO to DIMTM
+    d.raw(0, 6); // DIMTOL to DIMSE2
+    [0; 3].into_iter().for_each(|v| d.bs(v)); // DIMTAD, DIMZIN, DIMAZIN
+    d.bd(3.5);
+    object(69, DIMSTYLE, d, Bits::default())
+}
+
+fn point(d: &mut Bits, p: [f64; 2]) {
+    [p[0], p[1], 7.0].into_iter().for_each(|v| d.bd(v)); // seen in plan, z does not count
+}
+
+fn leader(handle: u64, next: u64, pts: &[[f64; 2]], spline: bool, arrow: bool) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.b(false);
+    d.bs(3); // no annotation
+    d.bs(spline as u16);
+    d.bl(pts.len() as u32);
+    pts.iter().for_each(|&p| point(&mut d, p));
+    [0.0; 15].into_iter().for_each(|v| d.bd(v)); // origin, extrusion, x direction, offsets to the block and the annotation
+    [0.0; 2].into_iter().for_each(|v| d.bd(v)); // text box
+    d.b(false);
+    d.b(arrow);
+    d.bs(0);
+    d.raw(0, 2);
+    entity(45, handle, MODEL_SPACE, next, d, &[(5, 0), (5, DIMSTYLE)])
+}
+
+/// Closed square of 10 at (100, 0) with a second line 1 inside, cut from 3 to 5 on the first side.
+fn mline(next: u64) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bd(1.0); // scale
+    d.bytes(&[0]); // justification
+    [100.0, 0.0, 0.0, 0.0, 0.0, 1.0].into_iter().for_each(|v| d.bd(v)); // base point, extrusion
+    d.bs(3); // has vertices, closed
+    d.bytes(&[2]); // lines
+    d.bs(4);
+    let sides = [
+        ([100.0, 0.0], [1.0, 0.0], [1.0, 1.0]),
+        ([110.0, 0.0], [0.0, 1.0], [-1.0, 1.0]),
+        ([110.0, 10.0], [-1.0, 0.0], [-1.0, -1.0]),
+        ([100.0, 10.0], [0.0, -1.0], [1.0, -1.0]),
+    ];
+    for (i, (p, dir, miter)) in sides.into_iter().enumerate() {
+        [p, dir, miter].into_iter().for_each(|v| point(&mut d, v));
+        let inner: &[f64] = if i == 0 { &[1.0, 0.0, 3.0, 5.0] } else { &[1.0, 0.0] };
+        for params in [&[0.0, 0.0], inner] {
+            d.bs(params.len() as u16);
+            params.iter().for_each(|&v| d.bd(v));
+            d.bs(0); // no area fill
+        }
+    }
+    entity(47, MLINE, MODEL_SPACE, next, d, &[(5, 0)])
+}
+
+/// Reads upwards from (150, 0).
+fn tolerance(next: u64) -> Vec<u8> {
+    let mut d = Bits::default();
+    [150.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0].into_iter().for_each(|v| d.bd(v)); // point, x direction, extrusion
+    d.tv("{\\Fgdt;j}%%v0.1%%v%%vA");
+    entity(46, TOLERANCE, MODEL_SPACE, next, d, &[(5, DIMSTYLE)])
+}
+
+/// Closed 3D polyline; the flag of a vertex is 16 for a control point of its spline.
+fn polyline_3d(vertices: [(u8, [f64; 2]); 4]) -> Vec<(u64, Vec<u8>)> {
+    let mut d = Bits::default();
+    d.bytes(&[0, 1]); // no spline type, closed
+    let mut out = vec![(
+        POLYLINE,
+        entity(16, POLYLINE, MODEL_SPACE, 0, d, &[(4, VERTEX), (4, VERTEX + 3), (3, SEQEND)]),
+    )];
+    for ((flags, p), handle) in vertices.into_iter().zip(VERTEX..) {
+        let mut d = Bits::default();
+        d.bytes(&[flags]);
+        point(&mut d, p);
+        let next = if handle == VERTEX + 3 { 0 } else { handle + 1 };
+        out.push((handle, entity(11, handle, POLYLINE, next, d, &[])));
+    }
+    out.push((SEQEND, entity(6, SEQEND, POLYLINE, 0, Bits::default(), &[])));
+    out
+}
+
 /// Viewport of 200 x 100 at (150, 100) on the paper, 1:10, turned by 90 degrees, with `LAYER` hidden.
 fn viewport(handle: u64, next: u64, direction: [f64; 3]) -> Vec<u8> {
     let mut d = Bits::default();
@@ -251,9 +354,8 @@ fn header(insunits: u16) -> Vec<u8> {
     out
 }
 
-/// The whole file: section locators, objects, header variables, classes (none), object map (spec ch. 3, 9, 10, 23).
 fn drawing() -> Vec<u8> {
-    let objects = [
+    file(vec![
         (LAYER, layer(LAYER, "WALLS", 1)),
         (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", LINE, INSERT)),
         (LINE, line(LINE, MODEL_SPACE, CIRCLE, [0.0, 0.0], [100.0, 50.0])),
@@ -268,7 +370,27 @@ fn drawing() -> Vec<u8> {
         (LAYOUT, layout(LAYOUT, "A-01", 1, PAPER_SPACE)),
         (EMPTY_SPACE, block(EMPTY_SPACE, "*Paper_Space0", 0, 0)),
         (EMPTY_LAYOUT, layout(EMPTY_LAYOUT, "Layout2", 2, EMPTY_SPACE)),
+    ])
+}
+
+fn annotated_drawing() -> Vec<u8> {
+    let path = [[0.0, 0.0], [30.0, 40.0], [60.0, 40.0]];
+    let curve = path.map(|p| [p[0], p[1] + 100.0]);
+    let mut objects = vec![
+        (LAYER, layer(LAYER, "WALLS", 1)),
+        (DIMSTYLE, dim_style()),
+        (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", LEADER, POLYLINE)),
+        (LEADER, leader(LEADER, CURVED_LEADER, &path, false, true)),
+        (CURVED_LEADER, leader(CURVED_LEADER, MLINE, &curve, true, false)),
+        (MLINE, mline(TOLERANCE)),
+        (TOLERANCE, tolerance(POLYLINE)),
     ];
+    objects.extend(polyline_3d([(0, [200.0, 0.0]), (16, [900.0, 900.0]), (0, [210.0, 0.0]), (0, [210.0, 10.0])]));
+    file(objects)
+}
+
+/// The whole file: section locators, objects, header variables, classes (none), object map (spec ch. 3, 9, 10, 23).
+fn file(objects: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
     let mut body = Vec::new();
     let mut map = Vec::new();
     let (mut last_handle, mut last_at) = (0, 0);
@@ -381,6 +503,56 @@ fn places_the_model_on_the_sheet() {
 }
 
 #[test]
+fn reads_annotations_and_3d_polylines() {
+    let d = Drawing::load(&annotated_drawing(), 1).unwrap();
+    assert!(d.errors.is_empty(), "{:?}", d.errors);
+    assert_eq!(d.blocks[&MODEL_SPACE].entities, [LEADER, CURVED_LEADER, MLINE, TOLERANCE, POLYLINE]);
+    let mut other: Vec<_> = d.entities.iter().filter(|(_, e)| !e.exact).map(|(&h, _)| h).collect();
+    other.sort();
+    assert_eq!(other, [VERTEX + 1, SEQEND], "only the control point and the end mark are not decoded");
+    let Kind::MLine { closed: true, segs, .. } = &d.entities[&MLINE].kind else { panic!() };
+    assert_eq!(segs.len(), 9);
+    assert_eq!(segs[1..3], [[[101.0, 1.0], [104.0, 1.0]], [[106.0, 1.0], [109.0, 1.0]]], "cut on the first side");
+    assert_eq!(segs[8], [[101.0, 9.0], [101.0, 1.0]], "back to the first vertex");
+    let value = |h, name| {
+        let v = entity_details(&d, h).unwrap().values;
+        format!("{:?}", v.iter().find(|v| v.0 == name).unwrap().1)
+    };
+    assert_eq!(value(LEADER, "Length"), "Len(80.0)");
+    assert_eq!(value(CURVED_LEADER, "Path"), "Text(\"spline\")");
+    assert_eq!(value(MLINE, "Length"), "Len(40.0)");
+    assert_eq!(value(TOLERANCE, "Text"), "Text(\"position | 0.1 | A\")");
+    assert_eq!(value(TOLERANCE, "Rotation"), "Ang(90.0)");
+    assert_eq!(value(POLYLINE, "Area"), "Area(50.0)");
+}
+
+#[test]
+fn draws_annotations_and_3d_polylines() {
+    let s = Scene::build(&Drawing::load(&annotated_drawing(), 1).unwrap(), MODEL_SPACE);
+    assert!(s.bbox[2] + s.origin[0] < 211.0, "the control point is not drawn");
+    let of = |h: u64| s.ids.iter().filter(|&&id| id as u64 == h).count();
+    assert_eq!([LEADER, MLINE, POLYLINE].map(of), [2, 9, 3]);
+    assert!(of(CURVED_LEADER) > 2);
+    // one arrowhead, of 2.5 x 2 along 3, 4
+    let [cx, cy] = s.centers[0];
+    let fill: Vec<_> = s.fill_positions.chunks(2).map(|p| [p[0] as f64 + cx, p[1] as f64 + cy]).collect();
+    let [tip, a, b] = fill[..] else { panic!("{fill:?}") };
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-3;
+    assert!(near(tip, [0.0, 0.0]) && near([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], [3.0, 4.0]), "{fill:?}");
+    assert_eq!((s.texts.len(), s.texts[0].height), (1, 7.0));
+
+    let picker = Picker::new(&s);
+    let snap = |x: f64, y: f64| {
+        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, false).1;
+        hit.map(|h| (h.kind, [h.p[0] + s.origin[0], h.p[1] + s.origin[1]].map(|v| (v * 100.0).round() / 100.0)))
+    };
+    assert_eq!(snap(30.1, 40.1), Some((SnapKind::End, [30.0, 40.0])));
+    assert_eq!(snap(60.1, 140.1), Some((SnapKind::End, [60.0, 140.0])), "end of the spline");
+    assert_eq!(snap(104.1, 1.1), Some((SnapKind::End, [104.0, 1.0])));
+    assert_eq!(snap(205.1, 5.1), Some((SnapKind::Mid, [205.0, 5.0])), "the side that closes the polyline");
+}
+
+#[test]
 fn truncated_file_is_an_error() {
     let f = drawing();
     for n in 0..f.len() {
@@ -390,13 +562,15 @@ fn truncated_file_is_an_error() {
 
 #[test]
 fn damaged_file_does_not_crash() {
-    let f = drawing();
-    for i in 0..f.len() {
-        let mut bad = f.clone();
-        bad[i] ^= 0xFF;
-        if let Ok(d) = Drawing::load(&bad, 1) {
-            Scene::build(&d, MODEL_SPACE);
-            sheets(&d);
+    for f in [drawing(), annotated_drawing()] {
+        for i in 0..f.len() {
+            let mut bad = f.clone();
+            bad[i] ^= 0xFF;
+            if let Ok(d) = Drawing::load(&bad, 1) {
+                Scene::build(&d, MODEL_SPACE);
+                sheets(&d);
+                d.entities.keys().for_each(|&h| drop(entity_details(&d, h)));
+            }
         }
     }
 }

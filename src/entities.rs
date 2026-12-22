@@ -86,8 +86,16 @@ pub enum Kind {
         knot_param: i32,
     },
     LwPolyline { closed: bool, pts: Vec<P2>, bulges: Vec<f64>, const_width: f64, extrusion: [f64; 3] },
+    /// Also the 3D polyline, seen in plan: no bulges, extrusion along z.
     Polyline2d { closed: bool, vertices: Vec<u64>, extrusion: [f64; 3] },
     Vertex2d { p: P2, bulge: f64 },
+    /// `arrow_size` is 0 when the entity does not store it: see `Drawing::dim_size`.
+    Leader { pts: Vec<P2>, spline: bool, arrow: bool, arrow_size: f64, dimstyle: u64 },
+    /// `pts` is the path as drawn by the user, `segs` the lines of the elements.
+    MLine { closed: bool, pts: Vec<P2>, segs: Vec<[P2; 2]> },
+    /// `insert` is the middle of the left side of the frame. `height` is 0 when the entity does not
+    /// store it: see `Drawing::dim_size`.
+    Tolerance { insert: P2, x_dir: P2, height: f64, value: String, dimstyle: u64 },
     Solid { corners: [P2; 4], extrusion: [f64; 3] },
     Text(Text),
     /// ATTRIB (2) or ATTDEF (3). `flags` bit 0 = invisible.
@@ -224,6 +232,74 @@ pub fn parse_entity(f: &mut Frame, kind_name: Option<&str>) -> Result<Entity> {
             r.bd()?; // tangent dir
             Kind::Vertex2d { p: xy(p), bulge }
         }
+        16 => {
+            r.rc()?; // spline type
+            let flags = r.rc()?;
+            let owned = if ver >= Version::R2004 { r.count_in(8, hbudget)? } else { 0 };
+            tail_handles = TailHandles::Owned { owned };
+            Kind::Polyline2d { closed: flags & 1 != 0, vertices: Vec::new(), extrusion: [0.0, 0.0, 1.0] }
+        }
+        11 => {
+            let flags = r.rc()?;
+            let p = r.bd3()?;
+            // A control point of a splined polyline is not on the curve.
+            if flags & 16 != 0 { Kind::Other } else { Kind::Vertex2d { p: xy(p), bulge: 0.0 } }
+        }
+        45 => {
+            r.b()?;
+            r.bs()?; // annotation type
+            let spline = r.bs()? == 1;
+            let n = r.count()?;
+            let mut pts = Vec::with_capacity(n);
+            for _ in 0..n {
+                pts.push(xy(r.bd3()?));
+            }
+            for _ in 0..4 {
+                r.bd3()?; // origin, extrusion, x direction, offset to the block
+            }
+            if ver >= Version::R14 {
+                r.bd3()?; // offset to the annotation
+            }
+            if ver < Version::R2000 {
+                r.bd()?; // DIMGAP
+            }
+            if ver < Version::R2010 {
+                r.bd()?; // text box; the spec lists it for R2010+ too, the data does not have it
+                r.bd()?;
+            }
+            r.b()?; // hook line direction
+            let arrow = r.b()?;
+            let mut arrow_size = 0.0;
+            if ver < Version::R2000 {
+                r.bs()?; // arrowhead type
+                arrow_size = r.bd()?;
+                r.b()?;
+                r.b()?;
+                r.bs()?;
+                r.bs()?;
+            } else {
+                r.bs()?;
+            }
+            r.b()?;
+            r.b()?;
+            tail_handles = TailHandles::DimStyle { annotation: true };
+            Kind::Leader { pts, spline, arrow, arrow_size, dimstyle: 0 }
+        }
+        46 => {
+            let mut height = 0.0;
+            if ver < Version::R2000 {
+                r.bs()?;
+                height = r.bd()?;
+                r.bd()?; // DIMGAP
+            }
+            let insert = r.bd3()?;
+            let x_dir = r.bd3()?;
+            r.bd3()?; // extrusion
+            let value = tv(r, f.strings.as_mut(), ver)?;
+            tail_handles = TailHandles::DimStyle { annotation: false };
+            Kind::Tolerance { insert: xy(insert), x_dir: xy(x_dir), height, value, dimstyle: 0 }
+        }
+        47 => mline(r)?,
         31 => {
             r.bt()?;
             r.bd()?;
@@ -408,6 +484,12 @@ pub fn parse_entity(f: &mut Frame, kind_name: Option<&str>) -> Result<Entity> {
             f.href()?; // dimstyle
             *block = f.href()?;
         }
+        (Kind::Leader { dimstyle, .. } | Kind::Tolerance { dimstyle, .. }, TailHandles::DimStyle { annotation }) => {
+            if annotation {
+                f.href()?;
+            }
+            *dimstyle = f.href()?;
+        }
         (Kind::Viewport { frozen_layers, clip_boundary, .. }, TailHandles::Viewport { frozen }) => {
             for _ in 0..frozen {
                 frozen_layers.push(f.href()?);
@@ -441,6 +523,7 @@ enum TailHandles {
     Owned { owned: usize },
     Insert { owned: usize, has_attribs: bool },
     Dimension,
+    DimStyle { annotation: bool },
     Viewport { frozen: usize },
 }
 
@@ -581,6 +664,47 @@ fn lwpolyline(r: &mut Bits, ver: Version) -> Result<Kind> {
         r.bd()?;
     }
     Ok(Kind::LwPolyline { closed: flag & 512 != 0, pts, bulges, const_width, extrusion })
+}
+
+fn mline(r: &mut Bits) -> Result<Kind> {
+    r.bd()?; // scale
+    r.rc()?; // justification
+    r.bd3()?; // base point
+    r.bd3()?; // extrusion
+    let closed = r.bs()? & 2 != 0;
+    let nlines = r.rc()? as usize;
+    let n = r.bs()? as u16 as usize;
+    // Per vertex: point, direction of the segment, miter direction, parameters of each element.
+    let mut verts = Vec::new();
+    for _ in 0..n {
+        let (p, dir, miter) = (xy(r.bd3()?), xy(r.bd3()?), xy(r.bd3()?));
+        let mut elements = Vec::with_capacity(nlines);
+        for _ in 0..nlines {
+            let np = r.bs()? as u16;
+            elements.push((0..np).map(|_| r.bd()).collect::<Result<Vec<f64>>>()?);
+            for _ in 0..r.bs()? as u16 {
+                r.bd()?; // area fill
+            }
+        }
+        verts.push((p, dir, miter, elements));
+    }
+    let along = |p: P2, d: P2, t: f64| [p[0] + d[0] * t, p[1] + d[1] * t];
+    let mut segs = Vec::new();
+    for i in 0..if closed { n } else { n.saturating_sub(1) } {
+        let (p, dir, miter, elements) = &verts[i];
+        let (q, _, next_miter, next) = &verts[(i + 1) % n];
+        for (params, next) in elements.iter().zip(next) {
+            // First the distance from the vertex along the miter, then where the line starts and stops
+            // along the segment (it stops at cuts); the last start runs up to the next vertex.
+            let (Some((&offset, cuts)), Some(&next_offset)) = (params.split_first(), next.first()) else { continue };
+            let start = along(*p, *miter, offset);
+            let end = along(*q, *next_miter, next_offset);
+            for c in if cuts.is_empty() { &[0.0] } else { cuts }.chunks(2) {
+                segs.push([along(start, *dir, c[0]), c.get(1).map_or(end, |&t| along(start, *dir, t))]);
+            }
+        }
+    }
+    Ok(Kind::MLine { closed, pts: verts.iter().map(|v| v.0).collect(), segs })
 }
 
 fn dimension(r: &mut Bits, code: u16, s: Option<&mut Bits>, ver: Version) -> Result<()> {

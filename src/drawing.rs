@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::classes::{Class, parse_classes};
 use crate::container::{Container, Result, Version};
-use crate::entities::{Entity, Kind, entity_next, parse_entity};
+use crate::entities::{Entity, Kind, cmc, entity_next, parse_entity};
 use crate::handles::parse_object_map;
 use crate::header::parse_unit;
 use crate::objects::{Color, Frame, cmc_color, obj_common, obj_common_handles, tv};
@@ -14,6 +14,7 @@ pub const TYPE_BLOCK_HEADER: u16 = 49;
 pub const TYPE_LAYER: u16 = 51;
 pub const TYPE_LAYOUT: u16 = 82;
 pub const TYPE_STYLE: u16 = 53;
+pub const TYPE_DIMSTYLE: u16 = 69;
 
 #[derive(Debug, Clone)]
 pub struct BlockRecord {
@@ -51,6 +52,13 @@ pub struct TextStyle {
     pub oblique: f64,
 }
 
+/// Sizes of a dimension style (DIMSTYLE table entry), with its overall scale applied.
+#[derive(Debug, Clone)]
+pub struct DimStyle {
+    pub arrow_size: f64,
+    pub text_height: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub handle: u64,
@@ -80,6 +88,7 @@ pub struct Drawing {
     pub layouts: Vec<Layout>,
     pub layers: HashMap<u64, Layer>,
     pub styles: HashMap<u64, TextStyle>,
+    pub dim_styles: HashMap<u64, DimStyle>,
     pub entities: HashMap<u64, Entity>,
     /// Objects whose frame or prescription failed: (handle, type, error).
     pub errors: Vec<(u64, u16, String)>,
@@ -89,6 +98,12 @@ pub struct Drawing {
 impl Drawing {
     pub fn type_name(&self, code: u16) -> String {
         type_name(&self.classes, code)
+    }
+
+    /// Size stored in a LEADER or TOLERANCE, else the one of its dimension style.
+    // shortcut: overrides of the style on a single entity (EED "DSTYLE") are ignored, read them if sizes look wrong
+    pub fn dim_size(&self, stored: f64, dimstyle: u64, of: fn(&DimStyle) -> f64) -> f64 {
+        if stored > 0.0 { stored } else { self.dim_styles.get(&dimstyle).map_or(0.18, of) } // AutoCAD's default
     }
 }
 
@@ -183,6 +198,7 @@ enum Parsed {
     Layout(Layout),
     Layer(Layer),
     Style(TextStyle),
+    DimStyle(DimStyle),
     Skip,
 }
 
@@ -246,6 +262,7 @@ impl Drawing {
             layouts: Vec::new(),
             layers: HashMap::new(),
             styles: HashMap::new(),
+            dim_styles: HashMap::new(),
             entities: HashMap::with_capacity(map.len()),
             errors: Vec::new(),
             timings: Timings::default(),
@@ -262,6 +279,9 @@ impl Drawing {
                 Ok(Parsed::Layout(l)) => d.layouts.push(l),
                 Ok(Parsed::Style(s)) => {
                     d.styles.insert(h, s);
+                }
+                Ok(Parsed::DimStyle(s)) => {
+                    d.dim_styles.insert(h, s);
                 }
                 Ok(Parsed::Layer(l)) => {
                     d.layers.insert(h, l);
@@ -335,6 +355,7 @@ fn parse_one(f: &mut Frame, classes: &[Class]) -> Result<Parsed> {
         TYPE_BLOCK_HEADER => block_header(f).map(Parsed::Block),
         TYPE_LAYER => layer(f).map(Parsed::Layer),
         TYPE_STYLE => text_style(f).map(Parsed::Style),
+        TYPE_DIMSTYLE => dim_style(f).map(Parsed::DimStyle),
         TYPE_LAYOUT => layout(f).map(Parsed::Layout),
         c if c >= 500 && class_name.as_deref() == Some("LAYOUT") => layout(f).map(Parsed::Layout),
         // Unsupported entity types still get their common part (layer, owner) and Kind::Other.
@@ -551,4 +572,46 @@ fn text_style(f: &mut Frame) -> Result<TextStyle> {
         return Err(crate::container::Error("STYLE: data stream not fully read".into()));
     }
     Ok(TextStyle { name, font, width_factor, oblique })
+}
+
+/// Reads up to the text height.
+fn dim_style(f: &mut Frame) -> Result<DimStyle> {
+    obj_common(f)?;
+    f.tv()?; // name
+    table_entry_flags(&mut f.main, f.ver)?;
+    if f.ver < Version::R2000 {
+        let r = &mut f.main;
+        for _ in 0..86 {
+            r.b()?; // DIMTOL to DIMTAD: 14 B and 9 RC
+        }
+        for _ in 0..6 {
+            r.bs()?; // DIMUNIT to DIMALTTD
+        }
+    } else {
+        f.tv()?; // DIMPOST
+        f.tv()?; // DIMAPOST
+    }
+    let r = &mut f.main;
+    let scale = r.bd()?;
+    let arrow_size = r.bd()?;
+    for _ in 0..7 {
+        r.bd()?; // DIMEXO to DIMTM
+    }
+    if f.ver >= Version::R2007 {
+        r.bd()?; // DIMFXL
+        r.bd()?; // DIMJOGANG
+        r.bs()?; // DIMTFILL
+        cmc(r, f.strings.as_mut(), f.ver)?; // DIMTFILLCLR
+    }
+    if f.ver >= Version::R2000 {
+        for _ in 0..6 {
+            r.b()?; // DIMTOL to DIMSE2
+        }
+        for _ in 0..if f.ver >= Version::R2007 { 4 } else { 3 } {
+            r.bs()?; // DIMTAD, DIMZIN, DIMAZIN, DIMARCSYM
+        }
+    }
+    let text_height = r.bd()?;
+    let scale = if scale > 0.0 { scale } else { 1.0 }; // 0: scaled to the viewport
+    Ok(DimStyle { arrow_size: arrow_size * scale, text_height: text_height * scale })
 }
