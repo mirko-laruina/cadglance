@@ -3,14 +3,15 @@
 //! instance on the GPU: the vertex alpha channel tells which instance color to use.
 
 use std::collections::HashMap;
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::aci::aci_rgb;
-use crate::curves::{arc_points, bulged, ellipse_points, interpolate_fit, nurbs_points};
+use crate::curves::{arc_points, bulge_arc, bulged, ellipse_points, interpolate_fit, nurbs_points};
 use crate::drawing::Drawing;
 use crate::entities::{Entity, Kind, P2, Text};
 use crate::hatch;
 use crate::objects::Color;
+use crate::pick::SnapKind;
 use crate::text::{clean_text, json_str, mtext_paragraphs};
 
 /// 2D affine transform: x' = a x + c y + e, y' = b x + d y + f.
@@ -53,6 +54,8 @@ pub struct BlockDraw {
     pub fill_count: usize,
     pub inst_start: usize,
     pub inst_count: usize,
+    pub snap_start: usize,
+    pub snap_count: usize,
 }
 
 pub struct Scene {
@@ -81,6 +84,12 @@ pub struct Scene {
     pub texts: Vec<TextItem>,
     /// Entity handle per line segment (0 = unknown), for picking.
     pub ids: Vec<u32>,
+    /// 1 for a line segment that approximates a curve: its ends are not points of the drawing.
+    pub curved: Vec<u8>,
+    /// Snap points of the curves: (x, y) relative to each block's center, kind and layer index.
+    pub snap_positions: Vec<f32>,
+    pub snap_kinds: Vec<SnapKind>,
+    pub snap_layers: Vec<u16>,
     /// Center of each batch in block coordinates (vertices are relative to it).
     pub centers: Vec<P2>,
     pub origin: P2,
@@ -136,6 +145,8 @@ struct Content {
     pts: Vec<P2>,
     cols: Vec<[u8; 4]>,
     ids: Vec<u32>,
+    curved: Vec<u8>,
+    snaps: Vec<(P2, SnapKind, u16)>,
     /// Layer index of the entity being added, and per line vertex / fill vertex.
     lay: u16,
     layers: Vec<u16>,
@@ -152,6 +163,8 @@ impl Content {
         self.pts.append(&mut o.pts);
         self.cols.append(&mut o.cols);
         self.ids.append(&mut o.ids);
+        self.curved.append(&mut o.curved);
+        self.snaps.append(&mut o.snaps);
         self.layers.append(&mut o.layers);
         self.fill.append(&mut o.fill);
         self.fill_cols.append(&mut o.fill_cols);
@@ -166,6 +179,58 @@ impl Content {
         self.cols.push(c);
         self.cols.push(c);
         self.ids.push(self.cur);
+        self.curved.push(0);
+    }
+
+    /// Segments that approximate a curve; its snap points are added apart.
+    fn curve(&mut self, pts: &[P2], c: [u8; 4]) {
+        let from = self.curved.len();
+        self.polyline(pts, false, c);
+        self.curved[from..].fill(1);
+    }
+
+    /// Center, quadrants and ends of a circle, arc or ellipse; `at` gives its point at an angle.
+    fn curve_snaps(&mut self, center: P2, start: f64, sweep: f64, at: impl Fn(f64) -> P2) {
+        self.snaps.push((center, SnapKind::Center, self.lay));
+        if sweep.abs() < TAU - 1e-9 {
+            self.snaps.extend([start, start + sweep].map(|t| (at(t), SnapKind::End, self.lay)));
+        }
+        let from = start.min(start + sweep);
+        for t in [0.0, 1.0, 2.0, 3.0].map(|q| q * FRAC_PI_2) {
+            if (t - from).rem_euclid(TAU) <= sweep.abs() {
+                self.snaps.push((at(t), SnapKind::Quadrant, self.lay));
+            }
+        }
+    }
+
+    fn arc(&mut self, (center, r): (P2, f64), start: f64, end: f64, extrusion: &[f64; 3], tol: f64, c: [u8; 4]) {
+        let p: Vec<P2> = arc_points(center, r, start, end, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
+        self.curve(&p, c);
+        let sweep = (end - start).rem_euclid(TAU);
+        self.arc_snaps(center, r, start, if sweep == 0.0 { TAU } else { sweep }, extrusion);
+    }
+
+    fn arc_snaps(&mut self, center: P2, r: f64, start: f64, sweep: f64, extrusion: &[f64; 3]) {
+        let at = |t: f64| mirror_x_if(extrusion, [center[0] + r * t.cos(), center[1] + r * t.sin()]);
+        self.curve_snaps(mirror_x_if(extrusion, center), start, sweep, at);
+        if sweep.abs() < TAU - 1e-9 {
+            self.snaps.push((at(start + sweep / 2.0), SnapKind::Mid, self.lay));
+        }
+    }
+
+    /// Polyline with bulges: straight segments are lines, the others are arcs.
+    fn bulged(&mut self, pts: &[P2], bulges: &[f64], closed: bool, extrusion: &[f64; 3], tol: f64, c: [u8; 4]) {
+        let n = pts.len();
+        for i in 0..if closed { n } else { n.saturating_sub(1) } {
+            let (a, b, bulge) = (pts[i], pts[(i + 1) % n], bulges.get(i).copied().unwrap_or(0.0));
+            if let Some((center, r, start, sweep)) = bulge_arc(a, b, bulge) {
+                let p: Vec<P2> = bulged(&[a, b], &[bulge], false, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
+                self.curve(&p, c);
+                self.arc_snaps(center, r, start, sweep, extrusion);
+            } else {
+                self.line(mirror_x_if(extrusion, a), mirror_x_if(extrusion, b), c);
+            }
+        }
     }
 
     fn polyline(&mut self, pts: &[P2], closed: bool, c: [u8; 4]) {
@@ -409,6 +474,10 @@ impl Scene {
             blocks: Vec::new(),
             texts: Vec::new(),
             ids: Vec::new(),
+            curved: Vec::new(),
+            snap_positions: Vec::new(),
+            snap_kinds: Vec::new(),
+            snap_layers: Vec::new(),
             centers: Vec::new(),
             origin,
             bbox: [world[0] - origin[0], world[1] - origin[1], world[2] - origin[0], world[3] - origin[1]],
@@ -433,6 +502,13 @@ impl Scene {
             }
             s.cols.iter().for_each(|c| scene.colors.extend_from_slice(c));
             scene.ids.extend_from_slice(&s.ids);
+            scene.curved.extend_from_slice(&s.curved);
+            let snap_start = scene.snap_kinds.len();
+            for (p, kind, layer) in &s.snaps {
+                scene.snap_positions.extend([(p[0] - center[0]) as f32, (p[1] - center[1]) as f32]);
+                scene.snap_kinds.push(*kind);
+                scene.snap_layers.push(*layer);
+            }
             scene.layers.extend_from_slice(&s.layers);
             scene.centers.push(center);
             let fill_start = scene.fill_positions.len() / 2;
@@ -468,6 +544,8 @@ impl Scene {
                 fill_count: s.fill.len(),
                 inst_start,
                 inst_count: xs.len(),
+                snap_start,
+                snap_count: s.snaps.len(),
             });
         }
         scene
@@ -479,8 +557,8 @@ impl Scene {
             .iter()
             .map(|b| {
                 format!(
-                    "[{},{},{},{},{},{}]",
-                    b.vertex_start, b.vertex_count, b.fill_start, b.fill_count, b.inst_start, b.inst_count
+                    "[{},{},{},{},{},{},{},{}]",
+                    b.vertex_start, b.vertex_count, b.fill_start, b.fill_count, b.inst_start, b.inst_count, b.snap_start, b.snap_count
                 )
             })
             .collect();
@@ -586,22 +664,18 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
     let Some(c) = colors.vertex(e.layer, e.color) else { return };
     match &e.kind {
         Kind::Line { a, b } => s.line(*a, *b, c),
-        Kind::Circle { center, radius, extrusion } => {
-            let p: Vec<P2> =
-                arc_points(*center, *radius, 0.0, TAU, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
-            s.polyline(&p, false, c);
-        }
-        Kind::Arc { center, radius, start, end, extrusion } => {
-            let p: Vec<P2> =
-                arc_points(*center, *radius, *start, *end, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
-            s.polyline(&p, false, c);
-        }
+        Kind::Circle { center, radius, extrusion } => s.arc((*center, *radius), 0.0, TAU, extrusion, tol, c),
+        Kind::Arc { center, radius, start, end, extrusion } => s.arc((*center, *radius), *start, *end, extrusion, tol, c),
         Kind::Ellipse { center, major, ratio, start, end } => {
-            s.polyline(&ellipse_points(*center, *major, *ratio, *start, *end, tol), false, c);
+            s.curve(&ellipse_points(*center, *major, *ratio, *start, *end, tol), c);
+            let sweep = (end - start).rem_euclid(TAU);
+            s.curve_snaps(*center, *start, if sweep < 1e-9 { TAU } else { sweep }, |t| {
+                let (sn, cs) = t.sin_cos();
+                [center[0] + major[0] * cs - major[1] * ratio * sn, center[1] + major[1] * cs + major[0] * ratio * sn]
+            });
         }
         Kind::LwPolyline { closed, pts, bulges, extrusion, .. } => {
-            let p: Vec<P2> = bulged(pts, bulges, *closed, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
-            s.polyline(&p, false, c);
+            s.bulged(pts, bulges, *closed, extrusion, tol, c);
         }
         Kind::Polyline2d { closed, vertices, extrusion } => {
             let (mut pts, mut bul) = (Vec::new(), Vec::new());
@@ -611,8 +685,7 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                     bul.push(*bulge);
                 }
             }
-            let p: Vec<P2> = bulged(&pts, &bul, *closed, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
-            s.polyline(&p, false, c);
+            s.bulged(&pts, &bul, *closed, extrusion, tol, c);
         }
         Kind::Spline { degree, closed, knots, ctrl, weights, fit, tangents, knot_param } => {
             let pts = if ctrl.is_empty() {
@@ -623,7 +696,12 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
             } else {
                 nurbs_points(*degree as usize, knots, ctrl, weights).unwrap_or_else(|| ctrl.clone())
             };
-            s.polyline(&pts, false, c);
+            s.curve(&pts, c);
+            if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                if !closed {
+                    s.snaps.extend([*a, *b].map(|p| (p, SnapKind::End, s.lay)));
+                }
+            }
         }
         Kind::Solid { corners, extrusion } => {
             // DWG corner order is 1, 2, 4, 3 around the outline; a SOLID is filled.
@@ -705,7 +783,7 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                         hatch::fill_fans(std::slice::from_ref(pts), &mut s.fill);
                         s.fill_cols.extend(std::iter::repeat_n(c, s.fill.len() - before));
                     }
-                    Prim::Arc { center, radius, start, end } => s.polyline(&arc_points(*center, *radius, *start, *end, tol), false, c),
+                    Prim::Arc { center, radius, start, end } => s.arc((*center, *radius), *start, *end, &[0.0, 0.0, 1.0], tol, c),
                     Prim::Text(t) => s.text(t, clean_text(&t.value), c),
                 }
             }

@@ -186,7 +186,7 @@
 </aside>
 
 <div id="status">
-  <div class="group"><button class="btn" id="bSnap" aria-pressed="true" title="Snap to endpoints and midpoints (S)"><svg><use href="#i-snap"/></svg><span class="label">Snap</span></button></div>
+  <div class="group"><button class="btn" id="bSnap" aria-pressed="true" title="Snap to endpoints, midpoints, centers, quadrants and intersections (S)"><svg><use href="#i-snap"/></svg><span class="label">Snap</span></button></div>
   <div class="group" id="coords" title="Cursor coordinates (model space)"><span class="k">X</span><span class="v" id="cX">—</span><span class="k">Y</span><span class="v" id="cY">—</span><span class="k">1 px =</span><span class="v" id="cS">—</span></div>
   <div class="group" id="hint" aria-live="polite"></div>
 </div>
@@ -201,7 +201,7 @@
       <tr><td>Element info</td><td><kbd>I</kbd>, then click</td></tr>
       <tr><td>Distance</td><td><kbd>M</kbd>, two clicks · <kbd>Shift</kbd> = orthogonal</td></tr>
       <tr><td>Area</td><td><kbd>A</kbd>, click the vertices · <kbd>Enter</kbd> or double click closes · <kbd>⌫</kbd> removes the last</td></tr>
-      <tr><td>Snap to endpoints and midpoints</td><td><kbd>S</kbd></td></tr>
+      <tr><td>Snap</td><td><kbd>S</kbd> · endpoints, midpoints, centers, quadrants, intersections</td></tr>
       <tr><td>Search text</td><td><kbd>/</kbd> · <kbd>Enter</kbd> next · <kbd>Shift</kbd>+<kbd>Enter</kbd> previous</td></tr>
       <tr><td>Side panel</td><td><kbd>L</kbd></td></tr>
       <tr><td>Cancel</td><td><kbd>Esc</kbd> · <kbd>Del</kbd> clears all measurements</td></tr>
@@ -793,12 +793,11 @@ const textVisible = (b) => settings.texts && layerOn(b.lay);
 let batchBox = [];   // local bbox per batch: [minx, miny, maxx, maxy]
 function computeBatchBoxes() {
   const p = data.pos;
-  batchBox = meta.blocks.map(([vStart, vCount]) => {
+  batchBox = meta.blocks.map(([vStart, vCount, , , , , sStart, sCount]) => {
     const b = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let k = vStart; k < vStart + vCount; k++) {
-      const x = p[k * 2], y = p[k * 2 + 1];
-      if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
-    }
+    const add = (x, y) => { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; };
+    for (let k = vStart; k < vStart + vCount; k++) add(p[k * 2], p[k * 2 + 1]);
+    for (let j = sStart; j < sStart + sCount; j++) add(data.snapPos[j * 2], data.snapPos[j * 2 + 1]); // a center can be outside its arc
     return b;
   });
 }
@@ -812,11 +811,29 @@ function pointInQuad(q, x, y) {
   return inside;
 }
 
-// Nearest visible segment and nearest snap point (endpoint or midpoint) within `tol` world units.
+// Snap kinds and their distance factors, same numbers as SnapKind in src/pick.rs.
+const END = 0, MID = 1, CENTER = 2, QUADRANT = 3, CROSS = 4;
+const SNAP_WEIGHT = [1, 1.15, 1, 1, 1.05];
+const MAX_NEAR = 64;           // segments checked for intersections
+
+const keepClosest = (near) => { near.sort((s, t) => s.d - t.d); near.length = Math.min(near.length, MAX_NEAR); };
+
+// Intersection of two segments, null when both only touch with their ends (see crossing in src/pick.rs).
+function crossing(s, t) {
+  const rx = s.b[0] - s.a[0], ry = s.b[1] - s.a[1], qx = t.b[0] - t.a[0], qy = t.b[1] - t.a[1];
+  const x = t.a[0] - s.a[0], y = t.a[1] - s.a[1], det = rx * qy - ry * qx;
+  if (Math.abs(det) <= 1e-9 * Math.hypot(rx, ry) * Math.hypot(qx, qy)) return null;
+  const u = (x * qy - y * qx) / det, v = (x * ry - y * rx) / det;
+  const atEnd = (n) => n < 1e-3 || n > 1 - 1e-3;
+  if (u < 0 || u > 1 || v < 0 || v > 1 || (atEnd(u) && atEnd(v))) return null;
+  return [s.a[0] + u * rx, s.a[1] + u * ry];
+}
+
+// Within `tol` world units: nearest visible segment with `wantSeg`, nearest snap point without.
 function pick(wx, wy, tol, wantSeg = true) {
-  const p = data.pos, ids = data.ids, ly = data.lay;
+  const p = data.pos, ids = data.ids, ly = data.lay, near = [];
   let seg = null, segD = tol, snap = null, snapD = tol;
-  meta.blocks.forEach(([vStart, vCount, , , iStart, iCount], bi) => {
+  meta.blocks.forEach(([vStart, vCount, , , iStart, iCount, sStart, sCount], bi) => {
     if (!vCount) return;
     const bb = batchBox[bi];
     for (let i = iStart; i < iStart + iCount; i++) {
@@ -826,29 +843,47 @@ function pick(wx, wy, tol, wantSeg = true) {
       const s = Math.sqrt(Math.abs(det));
       const px = wx - m[4], py = wy - m[5];
       const lx = (m[3] * px - m[2] * py) / det, ly2 = (-m[1] * px + m[0] * py) / det;
-      const tl = Math.max(segD, snapD) / s;
+      const tl = segD / s;
       if (lx < bb[0] - tl || lx > bb[2] + tl || ly2 < bb[1] - tl || ly2 > bb[3] + tl) continue;
       const inherit = data.instLay[i * 2];
-      for (let k = vStart; k < vStart + vCount; k += 2) {
-        const l = ly[k];
+      const hidden = (l) => {
         const eff = l === meta.layer0 && inherit !== NO_LAYER ? inherit : l;
-        if (eff !== NO_LAYER && layers[eff] && !layers[eff].on) continue;
+        return eff !== NO_LAYER && layers[eff] && !layers[eff].on;
+      };
+      const trySnap = (x, y, kind) => {
+        const d = Math.hypot(x - lx, y - ly2) * s * SNAP_WEIGHT[kind];
+        if (d < snapD) { snapD = d; snap = { p: xfApply(m, x, y), kind }; }
+      };
+      if (!wantSeg) for (let j = sStart; j < sStart + sCount; j++) {
+        const x = data.snapPos[j * 2];
+        if (Math.abs(x - lx) * s < tol && !hidden(data.snapLay[j])) trySnap(x, data.snapPos[j * 2 + 1], data.snapKind[j]);
+      }
+      for (let k = vStart; k < vStart + vCount; k += 2) {
+        if (hidden(ly[k])) continue;
         const x0 = p[k * 2], y0 = p[k * 2 + 1], x1 = p[k * 2 + 2], y1 = p[k * 2 + 3];
         // quick reject on the segment bounding box
-        const r = Math.max(segD, snapD) / s;
+        const r = segD / s;
         if ((x0 < lx - r && x1 < lx - r) || (x0 > lx + r && x1 > lx + r) || (y0 < ly2 - r && y1 < ly2 - r) || (y0 > ly2 + r && y1 > ly2 + r)) continue;
+        const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
+        let t = l2 > 0 ? ((lx - x0) * dx + (ly2 - y0) * dy) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const d = Math.hypot(x0 + t * dx - lx, y0 + t * dy - ly2) * s;
         if (wantSeg) {
-          const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
-          let t = l2 > 0 ? ((lx - x0) * dx + (ly2 - y0) * dy) / l2 : 0;
-          t = t < 0 ? 0 : t > 1 ? 1 : t;
-          const d = Math.hypot(x0 + t * dx - lx, y0 + t * dy - ly2) * s;
           if (d < segD) { segD = d; seg = { bi, inst: i, k, id: ids[k >> 1] }; }
-        }
-        for (const [vx, vy, kind] of [[x0, y0, "end"], [x1, y1, "end"], [(x0 + x1) / 2, (y0 + y1) / 2, "mid"]]) {
-          const dv = Math.hypot(vx - lx, vy - ly2) * s * (kind === "mid" ? 1.15 : 1); // prefer endpoints
-          if (dv < snapD) { snapD = dv; snap = { p: xfApply(m, vx, vy), kind }; }
+        } else if (d < tol) {
+          near.push({ d, a: xfApply(m, x0, y0), b: xfApply(m, x1, y1) });
+          if (near.length >= 4 * MAX_NEAR) keepClosest(near);
+          if (!data.curved[k >> 1]) { trySnap(x0, y0, END); trySnap(x1, y1, END); trySnap((x0 + x1) / 2, (y0 + y1) / 2, MID); }
         }
       }
+    }
+  });
+  keepClosest(near);
+  near.forEach((s, i) => {
+    for (let j = i + 1; j < near.length; j++) {
+      const c = crossing(s, near[j]);
+      const d = c && Math.hypot(c[0] - wx, c[1] - wy) * SNAP_WEIGHT[CROSS];
+      if (c && d < snapD) { snapD = d; snap = { p: c, kind: CROSS }; }
     }
   });
   return { seg, snap };
@@ -962,7 +997,11 @@ function drawOverlay() {
   if (hover && hover.snap && (tool === "measure" || tool === "area")) {
     const s = toScreen(hover.snap.p[0], hover.snap.p[1]), q = 6 * r;
     octx.strokeStyle = sel; octx.lineWidth = 2 * r; octx.beginPath();
-    if (hover.snap.kind === "mid") { octx.moveTo(s[0], s[1] - q); octx.lineTo(s[0] + q, s[1] + q); octx.lineTo(s[0] - q, s[1] + q); octx.closePath(); }
+    const kind = hover.snap.kind;
+    if (kind === MID) { octx.moveTo(s[0], s[1] - q); octx.lineTo(s[0] + q, s[1] + q); octx.lineTo(s[0] - q, s[1] + q); octx.closePath(); }
+    else if (kind === CENTER) octx.arc(s[0], s[1], q, 0, Math.PI * 2);
+    else if (kind === QUADRANT) { octx.moveTo(s[0], s[1] - q); octx.lineTo(s[0] + q, s[1]); octx.lineTo(s[0], s[1] + q); octx.lineTo(s[0] - q, s[1]); octx.closePath(); }
+    else if (kind === CROSS) { octx.moveTo(s[0] - q, s[1] - q); octx.lineTo(s[0] + q, s[1] + q); octx.moveTo(s[0] - q, s[1] + q); octx.lineTo(s[0] + q, s[1] - q); }
     else octx.rect(s[0] - q, s[1] - q, 2 * q, 2 * q);
     octx.stroke();
   }
@@ -1207,16 +1246,18 @@ async function load() {
   const t0 = performance.now();
   const get = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(u + " " + r.status); return r; });
   const bin = (u) => get(u).then((r) => r.arrayBuffer());
-  const [m, pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay] = await Promise.all([
+  const [m, pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay] = await Promise.all([
     get("meta.json").then((r) => r.json()),
     bin("positions.bin"), bin("colors.bin"), bin("ids.bin"), bin("layers.bin"),
     bin("fillpos.bin"), bin("fillcol.bin"), bin("filllayers.bin"),
     bin("instances.bin"), bin("instcol.bin"), bin("instlayers.bin"),
+    bin("curved.bin"), bin("snappos.bin"), bin("snapkinds.bin"), bin("snaplayers.bin"),
   ]);
   const t1 = performance.now();
   meta = m;
   data = { pos: new Float32Array(pos), ids: new Uint32Array(ids), lay: new Uint16Array(lay), inst: new Float32Array(inst),
-    instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay) };
+    instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay),
+    curved: new Uint8Array(curved), snapPos: new Float32Array(spos), snapKind: new Uint8Array(skind), snapLay: new Uint16Array(slay) };
   const byName = settings.layersByFile[meta.file] || {};
   layers = meta.layers.map((l) => {
     const saved = Object.hasOwn(byName, l.n) ? byName[l.n] : null;
@@ -1241,7 +1282,7 @@ async function load() {
   buildTexts();
   computeBatchBoxes();
   const t3 = performance.now();
-  const mb = [pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay].reduce((a, b) => a + b.byteLength, 0) / 1e6;
+  const mb = [pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay].reduce((a, b) => a + b.byteLength, 0) / 1e6;
   const it = (n) => n.toLocaleString("en-US");
   $("stats").textContent = `${it(meta.segments)} segments · ${it(meta.triangles)} triangles · ${it(textBoxes.length)} texts · ${it(layers.length)} layer\n` +
     `Download ${mb.toFixed(0)} MB in ${(t1 - t0).toFixed(0)} ms · GPU ${(t2 - t1).toFixed(0)} ms · texts ${(t3 - t2).toFixed(0)} ms`;

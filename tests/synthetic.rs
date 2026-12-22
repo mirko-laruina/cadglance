@@ -4,6 +4,7 @@ use cadglance::crc::crc8;
 use cadglance::drawing::Drawing;
 use cadglance::entities::Kind;
 use cadglance::geom::Scene;
+use cadglance::pick::{Picker, SnapKind};
 
 const LAYER: u64 = 0x10;
 const MODEL_SPACE: u64 = 0x20;
@@ -231,6 +232,26 @@ fn places_the_inserted_block() {
     let world = [s.bbox[0] + s.origin[0], s.bbox[1] + s.origin[1], s.bbox[2] + s.origin[0], s.bbox[3] + s.origin[1]];
     assert_eq!(world, [0.0, 0.0, 200.0, 50.0]); // the door line is at x = 200
     assert_eq!(s.blocks.len(), 2);
+}
+
+#[test]
+fn snaps_to_the_points_of_the_drawing() {
+    let s = Scene::build(&Drawing::load(&drawing(), 1).unwrap(), MODEL_SPACE);
+    let picker = Picker::new(&s);
+    let snap = |x: f64, y: f64| {
+        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, false).1;
+        hit.map(|h| (h.kind, [h.p[0] + s.origin[0], h.p[1] + s.origin[1]].map(|v| (v * 100.0).round() / 100.0)))
+    };
+    assert_eq!(snap(0.1, 0.1), Some((SnapKind::End, [0.0, 0.0])));
+    assert_eq!(snap(50.1, 25.1), Some((SnapKind::Mid, [50.0, 25.0])));
+    assert_eq!(snap(200.1, 18.9), Some((SnapKind::End, [200.0, 19.0])), "inside the block");
+    assert_eq!(snap(40.1, 30.1), Some((SnapKind::Center, [40.0, 30.0])));
+    assert_eq!(snap(52.4, 30.1), Some((SnapKind::Quadrant, [52.5, 30.0])));
+    // y = x / 2 meets the circle at x = (110 + sqrt(381.25)) / 2.5
+    assert_eq!(snap(51.7, 25.8), Some((SnapKind::Cross, [51.81, 25.9])));
+    // the circle at 45 degrees: a joint between two chords, not a point of the drawing
+    let q = 12.5 * std::f64::consts::FRAC_1_SQRT_2;
+    assert_eq!(snap(40.0 + q, 30.0 + q), None);
 }
 
 #[test]

@@ -1682,7 +1682,7 @@ impl App {
         let left = egui::Area::new(egui::Id::new("status")).anchor(Align2::LEFT_BOTTOM, vec2(12.0, -12.0)).movable(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 p.group().show(ui, |ui| {
-                    if tool_button(ui, p, Some(Icon::Snap), Some("Snap"), self.settings.snap, "Snap to endpoints and midpoints (S)").clicked() {
+                    if tool_button(ui, p, Some(Icon::Snap), Some("Snap"), self.settings.snap, "Snap to endpoints, midpoints, centers, quadrants and intersections (S)").clicked() {
                         self.settings.snap = !self.settings.snap;
                         self.settings.save();
                     }
@@ -1796,7 +1796,7 @@ impl App {
                         ("Element info", "I, then click"),
                         ("Distance", "M, two clicks · Shift = orthogonal"),
                         ("Area", "A, click the vertices · Enter or double click closes · ⌫ removes the last"),
-                        ("Snap to endpoints and midpoints", "S"),
+                        ("Snap", "S · endpoints, midpoints, centers, quadrants, intersections"),
                         ("Search text", "/ or Ctrl+F · Enter next · Shift+Enter previous"),
                         ("Side panel", "L"),
                         ("Cancel", "Esc · Del clears all measurements"),
@@ -2129,6 +2129,16 @@ impl App {
                 }
                 SnapKind::Mid => {
                     painter.add(egui::Shape::closed_line(vec![s + vec2(0.0, -k), s + vec2(k, k), s + vec2(-k, k)], stroke));
+                }
+                SnapKind::Center => {
+                    painter.circle_stroke(s, k, stroke);
+                }
+                SnapKind::Quadrant => {
+                    painter.add(egui::Shape::closed_line(vec![s + vec2(0.0, -k), s + vec2(k, 0.0), s + vec2(0.0, k), s + vec2(-k, 0.0)], stroke));
+                }
+                SnapKind::Cross => {
+                    painter.line_segment([s + vec2(-k, -k), s + vec2(k, k)], stroke);
+                    painter.line_segment([s + vec2(-k, k), s + vec2(k, -k)], stroke);
                 }
             }
         }

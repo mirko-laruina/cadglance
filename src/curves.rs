@@ -42,17 +42,13 @@ pub fn ellipse_points(center: P2, major: P2, ratio: f64, start: f64, mut end: f6
         .collect()
 }
 
-/// Points of a polyline segment with bulge (tan of a quarter of the included angle), excluding `a`.
-fn bulge_points(a: P2, b: P2, bulge: f64, tol: f64, out: &mut Vec<P2>) {
-    if bulge.abs() < 1e-9 {
-        out.push(b);
-        return;
-    }
+/// Arc of a polyline segment with bulge (tan of a quarter of the included angle): center, radius,
+/// start angle, signed sweep. None for a straight segment.
+pub fn bulge_arc(a: P2, b: P2, bulge: f64) -> Option<(P2, f64, f64, f64)> {
     let theta = 4.0 * bulge.atan();
     let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
-    if chord < 1e-12 {
-        out.push(b);
-        return;
+    if bulge.abs() < 1e-9 || chord < 1e-12 {
+        return None;
     }
     let r = chord / (2.0 * (theta / 2.0).sin().abs());
     let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -61,7 +57,15 @@ fn bulge_points(a: P2, b: P2, bulge: f64, tol: f64, out: &mut Vec<P2>) {
     let n = [-(b[1] - a[1]) / chord, (b[0] - a[0]) / chord];
     let sign = if bulge > 0.0 { 1.0 } else { -1.0 };
     let c = [mid[0] + n[0] * h * sign, mid[1] + n[1] * h * sign];
-    let a0 = (a[1] - c[1]).atan2(a[0] - c[0]);
+    Some((c, r, (a[1] - c[1]).atan2(a[0] - c[0]), theta))
+}
+
+/// Points of a polyline segment with bulge, excluding `a`.
+fn bulge_points(a: P2, b: P2, bulge: f64, tol: f64, out: &mut Vec<P2>) {
+    let Some((c, r, a0, theta)) = bulge_arc(a, b, bulge) else {
+        out.push(b);
+        return;
+    };
     let steps = arc_steps(r, theta, tol);
     for i in 1..=steps {
         let t = a0 + theta * i as f64 / steps as f64;

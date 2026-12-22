@@ -26,6 +26,10 @@ struct Payload {
     layers: Vec<u8>,
     fill_layers: Vec<u8>,
     inst_layers: Vec<u8>,
+    curved: Vec<u8>,
+    snap_positions: Vec<u8>,
+    snap_kinds: Vec<u8>,
+    snap_layers: Vec<u8>,
 }
 
 fn u16_bytes(v: &[u16]) -> Vec<u8> {
@@ -88,6 +92,10 @@ fn main() {
         layers: u16_bytes(&scene.layers),
         fill_layers: u16_bytes(&scene.fill_layers),
         inst_layers: u16_bytes(&scene.inst_layers),
+        curved: scene.curved.clone(),
+        snap_positions: f32_bytes(&scene.snap_positions),
+        snap_kinds: scene.snap_kinds.iter().map(|k| *k as u8).collect(),
+        snap_layers: u16_bytes(&scene.snap_layers),
         drawing: d,
     });
     drop(scene);
@@ -103,6 +111,10 @@ fn main() {
         &payload.layers,
         &payload.fill_layers,
         &payload.inst_layers,
+        &payload.curved,
+        &payload.snap_positions,
+        &payload.snap_kinds,
+        &payload.snap_layers,
     ]
     .iter()
     .map(|b| b.len())
@@ -167,6 +179,10 @@ fn serve(mut s: TcpStream, p: &Payload) -> std::io::Result<()> {
         "/layers.bin" => ("200 OK", "application/octet-stream", &p.layers),
         "/filllayers.bin" => ("200 OK", "application/octet-stream", &p.fill_layers),
         "/instlayers.bin" => ("200 OK", "application/octet-stream", &p.inst_layers),
+        "/curved.bin" => ("200 OK", "application/octet-stream", &p.curved),
+        "/snappos.bin" => ("200 OK", "application/octet-stream", &p.snap_positions),
+        "/snapkinds.bin" => ("200 OK", "application/octet-stream", &p.snap_kinds),
+        "/snaplayers.bin" => ("200 OK", "application/octet-stream", &p.snap_layers),
         t if t.starts_with("/entity?h=") => {
             info = u64::from_str_radix(&t["/entity?h=".len()..], 16)
                 .ok()
