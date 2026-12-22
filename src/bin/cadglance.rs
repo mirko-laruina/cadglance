@@ -322,6 +322,7 @@ enum Icon {
     Zoom,
     Fit,
     Clear,
+    Delete,
     Open,
     Recent,
     Panel,
@@ -367,6 +368,10 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(14.0, 11.0), (14.0, 17.0)]);
             line(&[(6.0, 7.0), (7.0, 20.0), (17.0, 20.0), (18.0, 7.0)]);
             line(&[(9.0, 7.0), (9.0, 4.0), (15.0, 4.0), (15.0, 7.0)]);
+        }
+        Icon::Delete => {
+            line(&[(6.0, 6.0), (18.0, 18.0)]);
+            line(&[(18.0, 6.0), (6.0, 18.0)]);
         }
         Icon::Open => closed(&[(3.0, 6.0), (9.0, 6.0), (11.0, 8.0), (21.0, 8.0), (21.0, 19.0), (3.0, 19.0)]),
         Icon::Recent => {
@@ -1447,7 +1452,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tool_button(ui, p, None, Some("✕"), false, "Delete measurement").clicked() {
+                        if tool_button(ui, p, Some(Icon::Delete), None, false, "Delete measurement").clicked() {
                             remove = Some((is_area, i));
                         }
                     });
