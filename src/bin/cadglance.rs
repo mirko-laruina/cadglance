@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use cadglance::container::Version;
-use cadglance::desktop::{GpuScene, LayerLook, Look, Pass, Target, View, load_font, system_font_files};
+use cadglance::desktop::{GpuScene, LayerLook, Look, Pass, Target, TextBox, View, load_font, system_font_files};
 use cadglance::drawing::Drawing;
 use cadglance::entities::P2;
 use cadglance::geom::{IDENTITY, Scene, Xf};
@@ -117,7 +117,7 @@ fn fit_view(bbox: [f64; 4], w: f64, h: f64) -> View {
 }
 
 fn default_layers(scene: &Scene) -> Vec<LayerLook> {
-    scene.layer_list.iter().map(|(_, c, on)| LayerLook { on: *on, color: None, base: *c }).collect()
+    scene.layer_list.iter().map(|(_, c, on, fr)| LayerLook { on: *on, frozen: *fr, color: None, base: *c }).collect()
 }
 
 // ---------- headless benchmark ----------
@@ -172,7 +172,7 @@ fn bench(path: &Path, software: bool) -> Result<(), String> {
     let picker = Picker::new(&l.scene);
     let t = Instant::now();
     let c = [(l.scene.bbox[0] + l.scene.bbox[2]) / 2.0, (l.scene.bbox[1] + l.scene.bbox[3]) / 2.0];
-    let _ = picker.pick(&l.scene, c, 8.0 / fit.ppu, &|_| true, true);
+    let _ = picker.pick(&l.scene, c, 8.0 / fit.ppu, &|_| true, &|_| false, true);
     println!("pick at the center (whole view): {:?}", t.elapsed());
     Ok(())
 }
@@ -817,8 +817,12 @@ impl Doc {
         let mut clear = true;
         let mut pass = |view: Option<usize>, window| {
             let p = self.part(view);
-            let looks: Vec<LayerLook> =
-                self.layers.iter().enumerate().map(|(l, s)| LayerLook { on: self.layer_on(view, l as u16), ..s.look }).collect();
+            let looks: Vec<LayerLook> = self
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(l, s)| LayerLook { on: self.layer_on(view, l as u16), frozen: self.layer_frozen(view, l as u16), ..s.look })
+                .collect();
             p.gpu.set_layers(&rs.queue, &looks);
             let pass = Pass { view: self.view, window, clear: std::mem::take(&mut clear) };
             p.gpu.render(&rs.device, &rs.queue, target, pass, look, p.scene.layer0)
@@ -835,7 +839,7 @@ impl Doc {
     fn pick(&self, w: P2, tol: f64, want_seg: bool) -> (Option<(Option<usize>, Hit)>, Option<Snap>) {
         let at = |view: Option<usize>, q: P2, tol: f64| {
             let p = self.part(view);
-            p.picker.pick(&p.scene, q, tol, &|l| self.layer_on(view, l), want_seg)
+            p.picker.pick(&p.scene, q, tol, &|l| self.layer_on(view, l), &|l| self.layer_frozen(view, l), want_seg)
         };
         let (hit, mut snap) = at(None, w, tol);
         let mut hit = hit.map(|h| (None, h));
@@ -860,7 +864,7 @@ impl Doc {
             let m = inverse(&self.to_page(view));
             let q = apply(&m, w[0], w[1]);
             let boxes = &self.part(view).gpu.text_boxes;
-            boxes.iter().position(|b| self.layer_on(view, b.layer) && point_in_quad(&b.corners, q[0], q[1])).map(|i| (view, i))
+            boxes.iter().position(|b| self.text_shown(view, b) && point_in_quad(&b.corners, q[0], q[1])).map(|i| (view, i))
         })
     }
 
@@ -896,6 +900,19 @@ impl Doc {
         self.layers.get(l).is_none_or(|s| s.look.on) && view.is_none_or(|i| self.windows()[i].hidden.get(l) != Some(&true))
     }
 
+    /// Does the layer hide the content of the INSERTs on it, in general or in this view?
+    fn layer_frozen(&self, view: Option<usize>, l: u16) -> bool {
+        let l = l as usize;
+        self.layers.get(l).is_some_and(|s| s.look.frozen && !s.look.on)
+            || view.is_some_and(|i| self.windows()[i].hidden.get(l) == Some(&true))
+    }
+
+    fn text_shown(&self, view: Option<usize>, b: &TextBox) -> bool {
+        self.layer_on(view, b.layer)
+            && !self.layer_frozen(view, b.under)
+            && self.part(view).scene.inst_shown(b.inst, |l| self.layer_frozen(view, l))
+    }
+
     fn run_search(&mut self, texts: bool) {
         let q = self.query.trim().to_lowercase();
         let mut matches = Vec::new();
@@ -909,7 +926,7 @@ impl Doc {
                         let c = self.text_corners((view, i));
                         self.windows()[v].contains([(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0])
                     };
-                    self.layer_on(view, b.layer) && p.scene.texts[b.text].value.to_lowercase().contains(&q) && view.is_none_or(in_view)
+                    self.text_shown(view, b) && p.scene.texts[b.text].value.to_lowercase().contains(&q) && view.is_none_or(in_view)
                 });
                 matches.extend(found.map(|i| (view, i)));
             }
@@ -1153,7 +1170,11 @@ impl App {
             .scene
             .layer_list
             .iter()
-            .map(|(n, c, on)| LayerState { name: n.clone(), dwg_on: *on, look: LayerLook { on: *on, color: None, base: *c } })
+            .map(|(n, c, on, fr)| LayerState {
+                name: n.clone(),
+                dwg_on: *on,
+                look: LayerLook { on: *on, frozen: *fr, color: None, base: *c },
+            })
             .collect();
         let _ = rs.device.poll(wgpu::PollType::wait_indefinitely());
         let name = l.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());

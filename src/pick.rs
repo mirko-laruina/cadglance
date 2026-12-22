@@ -121,13 +121,15 @@ impl Picker {
     }
 
     /// Nearest segment with `want_seg`, nearest snap point without.
-    /// `visible(layer)` tells whether a layer is shown (NO_LAYER is always shown).
+    /// `visible(layer)` tells whether a layer is shown (NO_LAYER is always shown), `frozen(layer)`
+    /// whether it also hides the content of the INSERTs on it.
     pub fn pick(
         &self,
         scene: &Scene,
         w: P2,
         tol: f64,
         visible: &(dyn Fn(u16) -> bool + Sync),
+        frozen: &dyn Fn(u16) -> bool,
         want_seg: bool,
     ) -> (Option<Hit>, Option<Snap>) {
         // Jobs: (batch, instance, range, is it a range of snap points or of vertices) for instances whose box is near the point.
@@ -139,6 +141,9 @@ impl Picker {
             }
             let bb = self.boxes[bi];
             for i in b.inst_start..b.inst_start + b.inst_count {
+                if !scene.inst_shown(i, frozen) {
+                    continue;
+                }
                 let m = inst_xf(scene, i);
                 let det = m[0] * m[3] - m[1] * m[2];
                 if det.abs() < 1e-30 {

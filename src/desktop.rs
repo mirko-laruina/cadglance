@@ -53,6 +53,8 @@ pub struct Look {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerLook {
     pub on: bool,
+    /// While not `on`, also hides the content of the INSERTs on this layer.
+    pub frozen: bool,
     pub color: Option<[u8; 3]>,
     pub base: [u8; 3],
 }
@@ -66,7 +68,7 @@ struct U {
   flags: vec4<u32>,      // layer0, mono, adapt, -
 };
 @group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var layers: texture_2d<f32>;  // row 0: (visible, override, -, -), row 1: override rgb
+@group(0) @binding(1) var layers: texture_2d<f32>;  // row 0: (visible, override, frozen, -), row 1: override rgb, row 2: shown, by frozen set
 
 fn place(w: vec2<f32>) -> vec4<f32> {
   let d = w - u.center;
@@ -74,6 +76,12 @@ fn place(w: vec2<f32>) -> vec4<f32> {
 }
 fn layer_visible(l: u32) -> bool {
   return l == 65535u || textureLoad(layers, vec2<i32>(i32(l), 0), 0).r > 0.5;
+}
+fn layer_frozen(l: u32) -> bool {
+  return l != 65535u && textureLoad(layers, vec2<i32>(i32(l), 0), 0).b > 0.5;
+}
+fn set_shown(s: u32) -> bool {
+  return textureLoad(layers, vec2<i32>(i32(s), 2), 0).r > 0.5;
 }
 fn themed(c0: vec3<f32>, l: u32) -> vec3<f32> {
   var c = c0;
@@ -99,7 +107,7 @@ struct VIn {
   @location(4) it: vec2<f32>,
   @location(5) icb: vec4<f32>,
   @location(6) icl: vec4<f32>,
-  @location(8) ilay: vec2<u32>,   // layer for layer-0 entities inside, top-level INSERT layer
+  @location(8) ilay: vec2<u32>,   // layer for layer-0 entities inside, frozen set
 };
 struct VOut { @builtin(position) p: vec4<f32>, @location(0) c: vec4<f32> };
 
@@ -107,7 +115,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) c: vec4<f32> };
   var o: VOut;
   var eff = v.lay;
   if (v.lay == u.flags.x && v.ilay.x != 65535u) { eff = v.ilay.x; }
-  if (!layer_visible(eff)) {
+  if (!layer_visible(eff) || !set_shown(v.ilay.y)) {
     o.p = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     o.c = vec4<f32>(0.0);
     return o;
@@ -133,13 +141,13 @@ struct VIn {
   @location(0) pos: vec2<f32>,
   @location(1) uv: vec2<f32>,
   @location(2) col: vec4<f32>,
-  @location(3) lays: vec2<u32>,   // effective layer, top-level INSERT layer
+  @location(3) lays: vec4<u32>,   // effective layer, frozen set, INSERT layer of an attribute, -
 };
 struct VOut { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) c: vec4<f32> };
 
 @vertex fn vs(v: VIn) -> VOut {
   var o: VOut;
-  if (!layer_visible(v.lays.x)) {
+  if (!layer_visible(v.lays.x) || !set_shown(v.lays.y) || layer_frozen(v.lays.z)) {
     o.p = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return o;
   }
@@ -171,7 +179,9 @@ pub struct TextBox {
     pub text: usize,
     pub inst: usize,
     pub layer: u16,
-    pub top: u16,
+    /// Frozen set of the instance, and INSERT layer of an attribute (see `Scene`).
+    pub set: u16,
+    pub under: u16,
     pub id: u32,
     /// World corners relative to the origin.
     pub corners: [P2; 4],
@@ -181,6 +191,7 @@ pub struct GpuScene {
     pub samples: u32,
     blocks: Vec<BlockDraw>,
     layer_count: u32,
+    frozen_sets: Vec<Vec<u16>>,
     pos: wgpu::Buffer,
     col: wgpu::Buffer,
     lay: wgpu::Buffer,
@@ -432,7 +443,7 @@ impl Atlas {
     }
 }
 
-/// Text vertices (24 bytes each: pos f32x2, uv f32x2, rgba u8x4, layers u16x2) and boxes.
+/// Text vertices (28 bytes each: pos f32x2, uv f32x2, rgba u8x4, layers u16x4) and boxes.
 /// `font_of`: style handle -> font index in the atlas (missing: the default font).
 fn text_mesh(scene: &Scene, atlas: &Atlas, font_of: &HashMap<u64, usize>) -> (Vec<u8>, u32, Vec<TextBox>) {
     let fi = |t: &crate::geom::TextItem| font_of.get(&t.style).copied().unwrap_or(0);
@@ -460,7 +471,8 @@ fn text_mesh(scene: &Scene, atlas: &Atlas, font_of: &HashMap<u64, usize>) -> (Ve
                 let ic = &scene.inst_colors;
                 [ic[o], ic[o + 1], ic[o + 2], 255]
             };
-            let (eff, top) = (eff_layer(scene, t.layer, i), scene.inst_layers[i * 2 + 1]);
+            let (eff, set) = (eff_layer(scene, t.layer, i), scene.inst_layers[i * 2 + 1]);
+            let under = eff_layer(scene, t.insert_layer, i);
             let w = |u: f64, v: f64| {
                 let p = l.local(u, v);
                 apply(&m, p[0], p[1])
@@ -484,12 +496,14 @@ fn text_mesh(scene: &Scene, atlas: &Atlas, font_of: &HashMap<u64, usize>) -> (Ve
                     out.extend_from_slice(&uv[1].to_le_bytes());
                     out.extend_from_slice(&[c[0], c[1], c[2], 255]);
                     out.extend_from_slice(&eff.to_le_bytes());
-                    out.extend_from_slice(&top.to_le_bytes());
+                    out.extend_from_slice(&set.to_le_bytes());
+                    out.extend_from_slice(&under.to_le_bytes());
+                    out.extend_from_slice(&[0; 2]);
                     count += 1;
                 }
             }
             let [b0, b1, b2, b3] = l.bx;
-            boxes.push(TextBox { text: ti, inst: i, layer: eff, top, id: t.id, corners: [w(b0, b1), w(b2, b1), w(b2, b3), w(b0, b3)] });
+            boxes.push(TextBox { text: ti, inst: i, layer: eff, set, under, id: t.id, corners: [w(b0, b1), w(b2, b1), w(b2, b3), w(b0, b3)] });
         }
     }
     (out, count, boxes)
@@ -500,7 +514,8 @@ fn text_mesh(scene: &Scene, atlas: &Atlas, font_of: &HashMap<u64, usize>) -> (Ve
 impl GpuScene {
     /// `samples`: 4 for antialiasing, 1 on software adapters.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, samples: u32, font: FontArc) -> GpuScene {
-        let layer_count = scene.layer_list.len().max(1) as u32;
+        // width of the layer texture: layers, and frozen sets in its last row
+        let layer_count = scene.layer_list.len().max(scene.frozen_sets.len()) as u32;
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: 80,
@@ -509,7 +524,7 @@ impl GpuScene {
         });
         let layers_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("layers"),
-            size: wgpu::Extent3d { width: layer_count, height: 2, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: layer_count, height: 3, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -672,8 +687,8 @@ impl GpuScene {
             wgpu::VertexBufferLayout { array_stride: 8, step_mode: ins, attributes: &a_inst_col },
             wgpu::VertexBufferLayout { array_stride: 4, step_mode: ins, attributes: &a_inst_lay },
         ];
-        let a_text = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Uint16x2];
-        let text_buffers = [wgpu::VertexBufferLayout { array_stride: 24, step_mode: vtx, attributes: &a_text }];
+        let a_text = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Uint16x4];
+        let text_buffers = [wgpu::VertexBufferLayout { array_stride: 28, step_mode: vtx, attributes: &a_text }];
         let make = |label: &str,
                     module: &wgpu::ShaderModule,
                     layout: &wgpu::PipelineLayout,
@@ -719,6 +734,7 @@ impl GpuScene {
         GpuScene {
             samples,
             blocks: scene.blocks.clone(),
+            frozen_sets: scene.frozen_sets.clone(),
             layer_count,
             pos: buffer(device, "positions", &f32_bytes(&scene.positions)),
             col: buffer(device, "colors", &scene.colors),
@@ -745,10 +761,15 @@ impl GpuScene {
 
     pub fn set_layers(&self, queue: &wgpu::Queue, layers: &[LayerLook]) {
         let n = self.layer_count as usize;
-        let mut px = vec![0u8; n * 2 * 4];
+        let mut px = vec![0u8; n * 3 * 4];
+        let frozen = |l: u16| layers.get(l as usize).is_some_and(|l| l.frozen && !l.on);
+        for (i, set) in self.frozen_sets.iter().enumerate() {
+            px[(2 * n + i) * 4] = if set.iter().any(|&l| frozen(l)) { 0 } else { 255 };
+        }
         for (i, l) in layers.iter().take(n).enumerate() {
             px[i * 4] = if l.on { 255 } else { 0 };
             px[i * 4 + 1] = if l.color.is_some() { 255 } else { 0 };
+            px[i * 4 + 2] = if l.frozen && !l.on { 255 } else { 0 };
             px[i * 4 + 3] = 255;
             let c = l.color.unwrap_or(l.base);
             px[(n + i) * 4..(n + i) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
@@ -756,8 +777,8 @@ impl GpuScene {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.layers_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &px,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.layer_count * 4), rows_per_image: Some(2) },
-            wgpu::Extent3d { width: self.layer_count, height: 2, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.layer_count * 4), rows_per_image: Some(3) },
+            wgpu::Extent3d { width: self.layer_count, height: 3, depth_or_array_layers: 1 },
         );
     }
 

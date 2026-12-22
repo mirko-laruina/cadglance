@@ -242,6 +242,7 @@ mod tests {
             color: [255; 4],
             id: 0,
             layer: 0,
+            insert_layer: 0,
             style: 5,
             para: vec![],
             value: value.into(),

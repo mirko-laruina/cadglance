@@ -462,7 +462,7 @@ fn snaps_to_the_points_of_the_drawing() {
     let s = Scene::build(&Drawing::load(&drawing(), 1).unwrap(), MODEL_SPACE);
     let picker = Picker::new(&s);
     let snap = |x: f64, y: f64| {
-        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, false).1;
+        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, &|_| false, false).1;
         hit.map(|h| (h.kind, [h.p[0] + s.origin[0], h.p[1] + s.origin[1]].map(|v| (v * 100.0).round() / 100.0)))
     };
     assert_eq!(snap(0.1, 0.1), Some((SnapKind::End, [0.0, 0.0])));
@@ -475,6 +475,38 @@ fn snaps_to_the_points_of_the_drawing() {
     // the circle at 45 degrees: a joint between two chords, not a point of the drawing
     let q = 12.5 * std::f64::consts::FRAC_1_SQRT_2;
     assert_eq!(snap(40.0 + q, 30.0 + q), None);
+}
+
+#[test]
+fn a_frozen_insert_hides_nested_blocks() {
+    let mut d = Drawing::load(&drawing(), 1).unwrap();
+    let (frozen, wrap, nested) = (0x60, 0x61, 0x62);
+    let mut layer = d.layers[&LAYER].clone();
+    (layer.handle, layer.name, layer.flags) = (frozen, "X".into(), 1);
+    d.layers.insert(frozen, layer);
+    // model space -> insert on the frozen layer -> WRAP -> insert on WALLS -> DOOR
+    let mut inner = d.entities[&INSERT].clone();
+    if let Kind::Insert { insert, .. } = &mut inner.kind {
+        *insert = [0.0, 0.0];
+    }
+    d.entities.insert(nested, inner);
+    let mut block = d.blocks[&DOOR].clone();
+    block.entities = vec![nested];
+    d.blocks.insert(wrap, block);
+    let outer = d.entities.get_mut(&INSERT).unwrap();
+    outer.layer = frozen;
+    if let Kind::Insert { block, .. } = &mut outer.kind {
+        *block = wrap;
+    }
+    let s = Scene::build(&d, MODEL_SPACE);
+    let picker = Picker::new(&s);
+    let x = s.layer_handles.iter().position(|&h| h == frozen).unwrap() as u16;
+    let door = |is_frozen: bool| {
+        let p = [200.0 - s.origin[0], 19.0 - s.origin[1]];
+        picker.pick(&s, p, 0.5, &|_| true, &|l| is_frozen && l == x, false).1.is_some()
+    };
+    assert!(door(false), "a layer that is only off keeps the content of its inserts");
+    assert!(!door(true));
 }
 
 #[test]
@@ -543,7 +575,7 @@ fn draws_annotations_and_3d_polylines() {
 
     let picker = Picker::new(&s);
     let snap = |x: f64, y: f64| {
-        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, false).1;
+        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, &|_| false, false).1;
         hit.map(|h| (h.kind, [h.p[0] + s.origin[0], h.p[1] + s.origin[1]].map(|v| (v * 100.0).round() / 100.0)))
     };
     assert_eq!(snap(30.1, 40.1), Some((SnapKind::End, [30.0, 40.0])));

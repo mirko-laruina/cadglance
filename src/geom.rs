@@ -21,6 +21,8 @@ const MIRROR_X: Xf = [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// Instance colors: RGBA used for ByBlock entities, RGBA used for ByLayer entities on layer 0.
 type InstColors = [[u8; 4]; 2];
 type InstLayers = [u16; 2];
+/// Frozen sets fit in the layer texture of every GPU.
+const MAX_FROZEN_SETS: usize = 2048;
 /// "No layer" marker in layer indices.
 pub const NO_LAYER: u16 = u16::MAX;
 
@@ -75,11 +77,14 @@ pub struct Scene {
     /// Layer index per line vertex and per fill vertex (position in `layers_json`).
     pub layers: Vec<u16>,
     pub fill_layers: Vec<u16>,
-    /// 2 per instance: layer used by layer-0 entities inside, top-level INSERT layer (or NO_LAYER).
+    /// 2 per instance: layer used by layer-0 entities inside, index into `frozen_sets`.
     pub inst_layers: Vec<u16>,
+    /// Distinct sets of INSERT layers above an instance: a frozen one hides all of it. Only layers
+    /// frozen in the DWG or in a viewport can be frozen, the others are left out. Set 0 is empty.
+    pub frozen_sets: Vec<Vec<u16>>,
     pub layers_json: String,
-    /// Same layers as `layers_json`: name, color, initially visible.
-    pub layer_list: Vec<(String, [u8; 3], bool)>,
+    /// Same layers as `layers_json`: name, color, initially visible, frozen.
+    pub layer_list: Vec<(String, [u8; 3], bool, bool)>,
     /// Handles of the same layers.
     pub layer_handles: Vec<u64>,
     pub layer0: u16,
@@ -129,6 +134,8 @@ pub struct TextItem {
     pub color: [u8; 4],
     pub id: u32,
     pub layer: u16,
+    /// ATTRIB: layer of its INSERT, which hides it when frozen (else NO_LAYER).
+    pub insert_layer: u16,
     pub style: u64,
     /// MTEXT paragraph alignments (0 default, 1 left, 2 center, 3 right).
     pub para: Vec<u8>,
@@ -153,6 +160,8 @@ struct Content {
     snaps: Vec<(P2, SnapKind, u16)>,
     /// Layer index of the entity being added, and per line vertex / fill vertex.
     lay: u16,
+    /// INSERT layer of the attribute being added.
+    insert_layer: Option<u16>,
     layers: Vec<u16>,
     fill_layers: Vec<u16>,
     fill: Vec<P2>,
@@ -266,6 +275,7 @@ impl Content {
             color: c,
             id: self.cur,
             layer: self.lay,
+            insert_layer: self.insert_layer.unwrap_or(NO_LAYER),
             style: t.style,
             para: Vec::new(),
             value,
@@ -296,13 +306,14 @@ impl Colors<'_> {
         self.index.get(&layer).copied().unwrap_or(NO_LAYER)
     }
 
-    /// Layer list for the viewer: name, color, initially visible (not off or frozen in the DWG).
+    /// Layer list for the viewer: name, color, initially visible (not off or frozen in the DWG), frozen.
     fn layers_json(&self) -> String {
         self.sorted
             .iter()
             .map(|l| {
                 let c = self.layer_rgba(l.handle);
-                format!("{{\"n\":{},\"c\":[{},{},{}],\"on\":{}}}", json_str(&l.name), c[0], c[1], c[2], l.flags & 3 == 0)
+                let (on, fr) = (l.flags & 3 == 0, l.flags & 1 != 0);
+                format!("{{\"n\":{},\"c\":[{},{},{}],\"on\":{on},\"fr\":{fr}}}", json_str(&l.name), c[0], c[1], c[2])
             })
             .collect::<Vec<_>>()
             .join(",")
@@ -416,7 +427,18 @@ impl Scene {
         // 2. World instances of every block, with their inherited colors.
         let top = [rgba(aci_rgb(7)), colors.layer0.map_or(rgba(aci_rgb(7)), |l| colors.layer_rgba(l))];
         let mut instances: HashMap<u64, Vec<(Xf, InstColors, InstLayers)>> = HashMap::new();
-        let top_layers = [colors.layer_idx(colors.layer0.unwrap_or(0)), NO_LAYER];
+        let top_layers = [colors.layer_idx(colors.layer0.unwrap_or(0)), 0];
+        let mut freezable: Vec<bool> = colors.sorted.iter().map(|l| l.flags & 1 != 0).collect();
+        for e in d.entities.values() {
+            if let Kind::Viewport { frozen_layers, .. } = &e.kind {
+                for &h in frozen_layers {
+                    if let Some(f) = freezable.get_mut(colors.layer_idx(h) as usize) {
+                        *f = true;
+                    }
+                }
+            }
+        }
+        let mut frozen_sets: Vec<Vec<u16>> = vec![Vec::new()];
         let mut stack: Vec<(u64, Xf, InstColors, InstLayers, u32)> = vec![(model_space, IDENTITY, top, top_layers, 0)];
         while let Some((b, w, cols, lays, depth)) = stack.pop() {
             instances.entry(b).or_default().push((w, cols, lays));
@@ -427,9 +449,22 @@ impl Scene {
                 for kid in &c.kids {
                     let kc = colors.child(cols, kid.layer, kid.color);
                     let kl = colors.layer_idx(kid.layer);
-                    // layer used by layer-0 entities inside; top-level INSERT layer (hides all)
+                    // layer used by layer-0 entities inside, and by the freeze of this INSERT
                     let inherit = if Some(kid.layer) == colors.layer0 { lays[0] } else { kl };
-                    let kls = [inherit, if depth == 0 { kl } else { lays[1] }];
+                    let mut set = lays[1];
+                    if freezable.get(inherit as usize) == Some(&true) && !frozen_sets[set as usize].contains(&inherit) {
+                        let mut s = frozen_sets[set as usize].clone();
+                        s.push(inherit);
+                        s.sort_unstable();
+                        if let Some(i) = frozen_sets.iter().position(|x| *x == s) {
+                            set = i as u16;
+                        } else if frozen_sets.len() < MAX_FROZEN_SETS {
+                            // shortcut: past the limit the set of the parent is kept; grow the texture in 2D if it happens
+                            set = frozen_sets.len() as u16;
+                            frozen_sets.push(s);
+                        }
+                    }
+                    let kls = [inherit, set];
                     for x in &kid.xfs {
                         stack.push((kid.block, mul(&w, x), kc, kls, depth + 1));
                     }
@@ -471,13 +506,14 @@ impl Scene {
             layers: Vec::new(),
             fill_layers: Vec::new(),
             inst_layers: Vec::new(),
+            frozen_sets,
             layers_json: colors.layers_json(),
             layer_list: colors
                 .sorted
                 .iter()
                 .map(|l| {
                     let c = colors.layer_rgba(l.handle);
-                    (l.name.clone(), [c[0], c[1], c[2]], l.flags & 3 == 0)
+                    (l.name.clone(), [c[0], c[1], c[2]], l.flags & 3 == 0, l.flags & 1 != 0)
                 })
                 .collect(),
             layer_handles: colors.sorted.iter().map(|l| l.handle).collect(),
@@ -562,6 +598,11 @@ impl Scene {
         scene
     }
 
+    /// Is instance `i` shown, given the frozen layers? False when an INSERT above it is on one.
+    pub fn inst_shown(&self, i: usize, frozen: impl Fn(u16) -> bool) -> bool {
+        !self.frozen_sets[self.inst_layers[i * 2 + 1] as usize].iter().any(|&l| frozen(l))
+    }
+
     pub fn meta_json(&self) -> String {
         let blocks: Vec<String> = self
             .blocks
@@ -575,7 +616,7 @@ impl Scene {
             .collect();
         let centers: Vec<String> = self.centers.iter().map(|c| format!("[{},{}]", c[0], c[1])).collect();
         format!(
-            "{{\"unit\":\"{}\",\"origin\":[{},{}],\"centers\":[{}],\"bbox\":[{},{},{},{}],\"blocks\":[{}],\"segments\":{},\"triangles\":{},\"vertices\":{},\"instances\":{},\"texts\":[{}],\"styles\":{{{}}},\"layers\":[{}],\"layer0\":{}}}",
+            "{{\"unit\":\"{}\",\"origin\":[{},{}],\"centers\":[{}],\"bbox\":[{},{},{},{}],\"blocks\":[{}],\"segments\":{},\"triangles\":{},\"vertices\":{},\"instances\":{},\"texts\":[{}],\"styles\":{{{}}},\"layers\":[{}],\"layer0\":{},\"frozenSets\":{:?}}}",
             self.unit,
             self.origin[0],
             self.origin[1],
@@ -592,14 +633,15 @@ impl Scene {
             self.texts.iter().map(text_json).collect::<Vec<_>>().join(","),
             self.styles_json,
             self.layers_json,
-            self.layer0
+            self.layer0,
+            self.frozen_sets
         )
     }
 }
 
 fn text_json(t: &TextItem) -> String {
     format!(
-        "{{\"b\":{},\"id\":{},\"k\":{},\"x\":{},\"y\":{},\"ax\":{},\"ay\":{},\"h\":{},\"r\":{},\"wf\":{},\"ob\":{},\"ha\":{},\"va\":{},\"at\":{},\"w\":{},\"c\":[{},{},{},{}],\"s\":{},\"st\":{},\"pa\":[{}],\"l\":{}}}",
+        "{{\"b\":{},\"id\":{},\"k\":{},\"x\":{},\"y\":{},\"ax\":{},\"ay\":{},\"h\":{},\"r\":{},\"wf\":{},\"ob\":{},\"ha\":{},\"va\":{},\"at\":{},\"w\":{},\"c\":[{},{},{},{}],\"s\":{},\"st\":{},\"pa\":[{}],\"l\":{},\"il\":{}}}",
         t.batch,
         t.id,
         t.kind,
@@ -622,7 +664,8 @@ fn text_json(t: &TextItem) -> String {
         json_str(&t.value),
         t.style,
         t.para.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","),
-        t.layer
+        t.layer,
+        t.insert_layer
     )
 }
 
@@ -637,7 +680,9 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                             if let Some(c) = colors.vertex(ae.layer, ae.color) {
                                 let saved = (s.cur, s.lay);
                                 (s.cur, s.lay) = (u32::try_from(*a).unwrap_or(0), colors.layer_idx(ae.layer));
+                                s.insert_layer = Some(colors.layer_idx(e.layer));
                                 s.text(text, clean_text(&text.value), c);
+                                s.insert_layer = None;
                                 (s.cur, s.lay) = saved;
                             }
                         }
@@ -755,6 +800,7 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                     color: c,
                     id: s.cur,
                     layer: s.lay,
+                    insert_layer: s.insert_layer.unwrap_or(NO_LAYER),
                     value: v,
                     style: 0,
                     para: Vec::new(),
@@ -824,6 +870,7 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                     color: c,
                     id: s.cur,
                     layer: s.lay,
+                    insert_layer: NO_LAYER,
                     value: v,
                     style: *style,
                     para,

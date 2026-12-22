@@ -280,12 +280,14 @@ const uniforms = (p, names) => Object.fromEntries(names.map((n) => [n, gl.getUni
 
 // Shared color logic: layer visibility/override from the layer table, then the theme.
 const COLOR_GLSL = `
-uniform sampler2D uLayers;   // row 0: (visible, override on, -, -), row 1: override rgb
+uniform sampler2D uLayers;   // row 0: (visible, override on, frozen, -), row 1: override rgb, row 2: shown, by frozen set
 uniform bool uMono;
 uniform vec3 uMonoColor;
 uniform bool uAdapt;         // light background: white -> ink, light colors darker
 uniform vec3 uInk;
 bool layerVisible(uint l) { return l == 65535u || texelFetch(uLayers, ivec2(int(l), 0), 0).r > 0.5; }
+bool layerFrozen(uint l) { return l != 65535u && texelFetch(uLayers, ivec2(int(l), 0), 0).b > 0.5; }
+bool setShown(uint s) { return texelFetch(uLayers, ivec2(int(s), 2), 0).r > 0.5; }
 vec3 themed(vec3 c, uint l) {
   if (l != 65535u && texelFetch(uLayers, ivec2(int(l), 0), 0).g > 0.5) c = texelFetch(uLayers, ivec2(int(l), 1), 0).rgb;
   if (uMono) return uMonoColor;
@@ -308,7 +310,7 @@ layout(location=4) in vec2 iT;
 layout(location=5) in vec4 iCB;
 layout(location=6) in vec4 iCL;
 layout(location=7) in uint lay;
-layout(location=8) in uvec2 iLay;  // layer for layer-0 entities inside, top-level INSERT layer
+layout(location=8) in uvec2 iLay;  // layer for layer-0 entities inside, frozen set
 uniform vec2 uCenter;
 uniform mat2 uAxes;
 uniform uint uLayer0;
@@ -316,7 +318,7 @@ ${COLOR_GLSL}
 out vec4 vCol;
 void main() {
   uint eff = (lay == uLayer0 && iLay.x != 65535u) ? iLay.x : lay;
-  if (!layerVisible(eff)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (!layerVisible(eff) || !setShown(iLay.y)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 w = iX * pos.x + iY * pos.y + iT;
   gl_Position = vec4(uAxes * (w - uCenter), 0.0, 1.0);
   float m = col.a * 255.0;
@@ -334,14 +336,14 @@ const textProg = program(`#version 300 es
 layout(location=0) in vec2 pos;
 layout(location=1) in vec2 uv;
 layout(location=2) in vec4 col;
-layout(location=3) in uvec2 lays;  // effective layer, top-level INSERT layer
+layout(location=3) in uvec3 lays;  // effective layer, frozen set, INSERT layer of an attribute
 uniform vec2 uCenter;
 uniform mat2 uAxes;
 ${COLOR_GLSL}
 out vec2 vUv;
 out vec4 vCol;
 void main() {
-  if (!layerVisible(lays.x)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (!layerVisible(lays.x) || !setShown(lays.y) || layerFrozen(lays.z)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   gl_Position = vec4(uAxes * (pos - uCenter), 0.0, 1.0);
   vUv = uv;
   vCol = vec4(themed(col.rgb, lays.x), 1.0);
@@ -638,13 +640,20 @@ function instColor({ data }, i, c) {
 }
 const effLayer = ({ meta, data }, lay, inst) => (lay === meta.layer0 && data.instLay[inst * 2] !== NO_LAYER) ? data.instLay[inst * 2] : lay;
 const layerOn = (l, w) => l === NO_LAYER || !layers[l] || (layers[l].on && !w?.hidden.includes(l));
+// Does the layer hide the content of the INSERTs on it, in general or in window `w`?
+const layerFrozen = (l, w) => l !== NO_LAYER && !!layers[l] && ((!layers[l].on && layers[l].frozen) || !!w?.hidden.includes(l));
+// False when an INSERT above instance `i` is on a frozen layer (see Scene::frozen_sets).
+const instShown = ({ meta, data }, i, w) => !meta.frozenSets[data.instLay[i * 2 + 1]].some((l) => layerFrozen(l, w));
 
 // The layer table for the shaders, with the layers hidden in window `w`.
 function uploadLayers(w) {
-  const n = Math.max(1, layers.length), px = new Uint8Array(n * 2 * 4);
+  const sets = partOf(w).meta.frozenSets;
+  const n = Math.max(layers.length, sets.length), px = new Uint8Array(n * 3 * 4);
+  sets.forEach((set, i) => { px[(2 * n + i) * 4] = set.some((l) => layerFrozen(l, w)) ? 0 : 255; });
   layers.forEach((l, i) => {
     px[i * 4] = layerOn(i, w) ? 255 : 0;
     px[i * 4 + 1] = l.color ? 255 : 0;
+    px[i * 4 + 2] = layerFrozen(i, w) ? 255 : 0;
     px[i * 4 + 3] = 255;
     const c = l.color ? hex2rgb(l.color) : l.base;
     px[(n + i) * 4] = c[0]; px[(n + i) * 4 + 1] = c[1]; px[(n + i) * 4 + 2] = c[2]; px[(n + i) * 4 + 3] = 255;
@@ -652,7 +661,7 @@ function uploadLayers(w) {
   if (!layerTex) layerTex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, layerTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, 3, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 }
@@ -812,7 +821,7 @@ function buildTexts(part) {
     // text frame (u, v) -> block-local (relative to the batch center)
     const local = (u, v) => { const uu = u + v * L.ob; return [L.anchor[0] + uu * cs - v * sn, L.anchor[1] + uu * sn + v * cs]; };
     for (let i = iStart; i < iStart + iCount; i++) {
-      const m = instXf(part, i), c = instColor(part, i, t.c), eff = effLayer(part, t.l, i), top = data.instLay[i * 2 + 1];
+      const m = instXf(part, i), c = instColor(part, i, t.c), eff = effLayer(part, t.l, i), under = effLayer(part, t.il, i);
       const w = (u, v) => { const p = local(u, v); return xfApply(m, p[0], p[1]); };
       for (const g of L.glyphs) {
         const G = atlas.glyphs.get(g.ch);
@@ -821,11 +830,11 @@ function buildTexts(part) {
         const p00 = w(u0, v0), p10 = w(u1, v0), p01 = w(u0, v1), p11 = w(u1, v1);
         for (const [p, a, b] of [[p00, G.u0, G.v1], [p10, G.u1, G.v1], [p11, G.u1, G.v0],
                                  [p00, G.u0, G.v1], [p11, G.u1, G.v0], [p01, G.u0, G.v0]]) {
-          pos.push(p[0], p[1]); uv.push(a, b); col.push(c[0], c[1], c[2], 255); lay.push(eff, top);
+          pos.push(p[0], p[1]); uv.push(a, b); col.push(c[0], c[1], c[2], 255); lay.push(eff, data.instLay[i * 2 + 1], under);
         }
       }
       const [b0, b1, b2, b3] = L.box;
-      textBoxes.push({ text: t, inst: i, lay: eff, id: t.id, corners: [w(b0, b1), w(b2, b1), w(b2, b3), w(b0, b3)] });
+      textBoxes.push({ text: t, part, inst: i, lay: eff, under, id: t.id, corners: [w(b0, b1), w(b2, b1), w(b2, b3), w(b0, b3)] });
     }
   }
   part.textCount = pos.length / 2;
@@ -841,10 +850,10 @@ function buildTexts(part) {
   add(0, new Float32Array(pos), 2, gl.FLOAT, false);
   add(1, new Float32Array(uv), 2, gl.FLOAT, false);
   add(2, new Uint8Array(col), 4, gl.UNSIGNED_BYTE, true);
-  add(3, new Uint16Array(lay), 2, gl.UNSIGNED_SHORT, false, true);
+  add(3, new Uint16Array(lay), 3, gl.UNSIGNED_SHORT, false, true);
   gl.bindVertexArray(null);
 }
-const textVisible = (b, w) => settings.texts && layerOn(b.lay, w);
+const textVisible = (b, w) => settings.texts && layerOn(b.lay, w) && !layerFrozen(b.under, w) && instShown(b.part, b.inst, w);
 
 // ---------- picking ----------
 // Local bbox per batch: [minx, miny, maxx, maxy]
@@ -911,7 +920,7 @@ function pick(w, wx, wy, tol, wantSeg) {
     for (let i = iStart; i < iStart + iCount; i++) {
       const m = instXf(part, i);
       const det = m[0] * m[3] - m[1] * m[2];
-      if (Math.abs(det) < 1e-30) continue;
+      if (Math.abs(det) < 1e-30 || !instShown(part, i, w)) continue;
       const s = Math.sqrt(Math.abs(det));
       const px = wx - m[4], py = wy - m[5];
       const lx = (m[3] * px - m[2] * py) / det, ly2 = (-m[1] * px + m[0] * py) / det;
@@ -1409,7 +1418,8 @@ async function load() {
   const byName = settings.layersByFile[meta.file] || {};
   layers = meta.layers.map((l) => {
     const saved = Object.hasOwn(byName, l.n) ? byName[l.n] : null;
-    return { name: l.n, base: l.c, dwgOn: l.on, on: saved ? saved.on : l.on, color: saved ? saved.color : null };
+    const on = saved ? saved.on : l.on;
+    return { name: l.n, base: l.c, dwgOn: l.on, on, frozen: l.fr, color: saved ? saved.color : null };
   });
   saveLayers();
   quadVao = gl.createVertexArray();
