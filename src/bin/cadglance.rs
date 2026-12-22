@@ -878,6 +878,36 @@ fn poly_perimeter(p: &[P2]) -> f64 {
     (0..n).map(|i| (p[(i + 1) % n][0] - p[i][0]).hypot(p[(i + 1) % n][1] - p[i][1])).sum()
 }
 
+/// Ear clipping; returns indices into `p`. Either winding. On self-intersecting input it
+/// stops when no ear is left, so the fill may be partial.
+fn triangulate(p: &[P2]) -> Vec<[usize; 3]> {
+    let cross = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let mut idx: Vec<usize> = (0..p.len()).filter(|&i| p[i] != p[(i + 1) % p.len()]).collect();
+    // relative to p[0]: drawing coordinates can be far from the origin
+    let area: f64 = idx.windows(2).map(|w| cross(p[0], p[w[0]], p[w[1]])).sum();
+    let sign = area.signum();
+    let mut out = Vec::new();
+    while idx.len() >= 3 {
+        let n = idx.len();
+        let ear = (0..n).find(|&i| {
+            let [a, b, c] = [p[idx[(i + n - 1) % n]], p[idx[i]], p[idx[(i + 1) % n]]];
+            let turn = cross(a, b, c) * sign;
+            turn == 0.0
+                || turn > 0.0
+                    && !idx.iter().map(|&j| p[j]).any(|q| {
+                        q != a && q != b && q != c && [cross(a, b, q), cross(b, c, q), cross(c, a, q)].iter().all(|s| s * sign >= 0.0)
+                    })
+        });
+        let Some(i) = ear else { break };
+        let t = [idx[(i + n - 1) % n], idx[i], idx[(i + 1) % n]];
+        if cross(p[t[0]], p[t[1]], p[t[2]]) != 0.0 {
+            out.push(t);
+        }
+        idx.remove(i);
+    }
+    out
+}
+
 fn save_png(img: &egui::ColorImage, r: Rect, ppp: f32, name: &str) {
     let [w, h] = img.size;
     let (x0, y0) = (((r.min.x * ppp) as usize).min(w), ((r.min.y * ppp) as usize).min(h));
@@ -2022,9 +2052,15 @@ impl App {
         }
         let area_shape = |pts: &[P2], done: bool| {
             let sp: Vec<Pos2> = pts.iter().map(|q| xf.to_screen(*q)).collect();
-            if sp.len() > 2 {
-                painter.add(egui::Shape::convex_polygon(sp.clone(), sel.gamma_multiply(0.18), Stroke::NONE));
+            // one mesh, not one shape per triangle: no antialiasing seams
+            let mut fill = egui::Mesh::default();
+            for q in &sp {
+                fill.colored_vertex(*q, sel.gamma_multiply(0.18));
             }
+            for [a, b, c] in triangulate(pts) {
+                fill.add_triangle(a as u32, b as u32, c as u32);
+            }
+            painter.add(fill);
             let stroke = Stroke::new(2.0, sel);
             if done {
                 painter.add(egui::Shape::closed_line(sp.clone(), stroke));
@@ -2208,5 +2244,45 @@ fn main() {
     if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_loader_is_an_error() {
+        let (tx, rx) = mpsc::channel();
+        let (mut phase, path) = ("", Path::new("bad.dwg"));
+        tx.send(LoadMsg::Phase("Decoding")).unwrap();
+        assert!(poll_load(&rx, &mut phase, path).is_none());
+        assert_eq!(phase, "Decoding");
+        tx.send(LoadMsg::Done(Box::new(Err("boom".into())))).unwrap();
+        drop(tx);
+        // a finished loader is not reported as crashed
+        assert_eq!(poll_load(&rx, &mut phase, path).and_then(Result::err).as_deref(), Some("boom"));
+        assert!(poll_load(&rx, &mut phase, path).and_then(Result::err).is_some_and(|e| e.starts_with("bad.dwg: ")));
+    }
+
+    #[test]
+    fn triangulate_concave_polygon() {
+        // L shape of area 5 with a duplicate and a collinear point, far from the origin
+        let mut l: Vec<P2> = [[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [3.0, 1.0], [1.0, 1.0], [1.0, 3.0], [0.0, 3.0], [0.0, 3.0]]
+            .map(|[x, y]| [x + 1e6, y + 1e6])
+            .to_vec();
+        for _ in 0..2 {
+            let tris = triangulate(&l);
+            let area: f64 = tris.iter().map(|t| poly_area(&t.map(|i| [l[i][0] - 1e6, l[i][1] - 1e6]))).sum();
+            assert!((area - 5.0).abs() < 1e-6, "{area}");
+            for t in &tris {
+                let [x, y] = [0, 1].map(|k| t.iter().map(|&i| l[i][k]).sum::<f64>() / 3.0 - 1e6);
+                assert!((0.0..=3.0).contains(&x) && (0.0..=3.0).contains(&y) && (x <= 1.0 || y <= 1.0), "{x} {y}");
+            }
+            l.reverse();
+        }
+        // self-intersecting input must terminate
+        triangulate(&[[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]);
+        triangulate(&[[0.0, 0.0], [4.0, 0.0], [1.0, 3.0], [2.0, -1.0], [3.0, 3.0]]);
     }
 }
