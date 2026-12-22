@@ -10,8 +10,9 @@ use eframe::wgpu;
 use wgpu::util::DeviceExt;
 
 use crate::entities::P2;
-use crate::geom::{BlockDraw, Scene};
+use crate::geom::{BlockDraw, IDENTITY, Scene, Xf};
 use crate::pick::{apply, eff_layer, inst_xf};
+use crate::sheet::inverse;
 use crate::textlayout::{self, Metrics};
 
 pub const CACHE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -23,6 +24,17 @@ pub struct View {
     pub cx: f64,
     pub cy: f64,
     pub ppu: f64,
+}
+
+/// One drawing of a scene into a target.
+#[derive(Debug, Clone, Copy)]
+pub struct Pass {
+    pub view: View,
+    /// The scene is seen through a frame of a sheet: scene to sheet, and the frame.
+    /// `view` is then on the sheet.
+    pub window: Option<(Xf, [f64; 4])>,
+    /// Start from the background, else draw over what the target shows.
+    pub clear: bool,
 }
 
 /// Drawing options that change the rendered image.
@@ -47,7 +59,8 @@ pub struct LayerLook {
 
 const COMMON: &str = r#"
 struct U {
-  center: vec2<f32>, scale: vec2<f32>,
+  center: vec2<f32>, unused: vec2<f32>,
+  axes: vec4<f32>,       // scene x axis, y axis on the screen
   mono_color: vec4<f32>,
   ink: vec4<f32>,
   flags: vec4<u32>,      // layer0, mono, adapt, -
@@ -55,6 +68,10 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var layers: texture_2d<f32>;  // row 0: (visible, override, -, -), row 1: override rgb
 
+fn place(w: vec2<f32>) -> vec4<f32> {
+  let d = w - u.center;
+  return vec4<f32>(u.axes.xy * d.x + u.axes.zw * d.y, 0.0, 1.0);
+}
 fn layer_visible(l: u32) -> bool {
   return l == 65535u || textureLoad(layers, vec2<i32>(i32(l), 0), 0).r > 0.5;
 }
@@ -96,7 +113,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) c: vec4<f32> };
     return o;
   }
   let w = v.ix * v.pos.x + v.iy * v.pos.y + v.it;
-  o.p = vec4<f32>((w - u.center) * u.scale, 0.0, 1.0);
+  o.p = place(w);
   // vertex alpha = color mode: 255 fixed, 0 instance ByBlock color, 1 instance layer-0 color
   let m = v.col.a * 255.0;
   var c = v.col.rgb;
@@ -126,7 +143,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32>, @loca
     o.p = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return o;
   }
-  o.p = vec4<f32>((v.pos - u.center) * u.scale, 0.0, 1.0);
+  o.p = place(v.pos);
   o.uv = v.uv;
   o.c = vec4<f32>(themed(v.col.rgb, v.lays.x), 1.0);
   return o;
@@ -486,7 +503,7 @@ impl GpuScene {
         let layer_count = scene.layer_list.len().max(1) as u32;
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
-            size: 64,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -771,15 +788,24 @@ impl GpuScene {
         }
     }
 
-    /// Draw the whole scene into `target`, centered on `view`. Returns the submission index.
-    pub fn render(&self, device: &wgpu::Device, queue: &wgpu::Queue, target: &Target, view: View, look: &Look, layer0: u16) -> wgpu::SubmissionIndex {
+    /// Draw the scene into `target`, centered on the view. Returns the submission index.
+    pub fn render(&self, device: &wgpu::Device, queue: &wgpu::Queue, target: &Target, pass: Pass, look: &Look, layer0: u16) -> wgpu::SubmissionIndex {
+        let Pass { view, window, clear } = pass;
+        let (tw, th) = (target.width as f64, target.height as f64);
+        let m = window.map_or(IDENTITY, |w| w.0);
+        let center = apply(&inverse(&m), view.cx, view.cy);
+        let (sx, sy) = (2.0 * view.ppu / tw, 2.0 * view.ppu / th);
         let f = |c: [u8; 3]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
         let mono = look.mono.map_or([0.0; 4], f);
         let mut u: Vec<u8> = f32_bytes(&[
-            view.cx as f32,
-            view.cy as f32,
-            (2.0 * view.ppu / target.width as f64) as f32,
-            (2.0 * view.ppu / target.height as f64) as f32,
+            center[0] as f32,
+            center[1] as f32,
+            0.0,
+            0.0,
+            (m[0] * sx) as f32,
+            (m[1] * sy) as f32,
+            (m[2] * sx) as f32,
+            (m[3] * sy) as f32,
         ]);
         u.extend(f32_bytes(&mono));
         u.extend(f32_bytes(&[0.08, 0.09, 0.1, 1.0]));
@@ -801,8 +827,12 @@ impl GpuScene {
                     depth_slice: None,
                     resolve_target: resolve,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0], g: bg[1], b: bg[2], a: 1.0 }),
-                        store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                        load: if clear {
+                            wgpu::LoadOp::Clear(wgpu::Color { r: bg[0], g: bg[1], b: bg[2], a: 1.0 })
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -813,6 +843,11 @@ impl GpuScene {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            if let Some((_, [x0, y0, x1, y1])) = window {
+                let px = |x: f64| (tw / 2.0 + (x - view.cx) * view.ppu).round().clamp(0.0, tw) as u32;
+                let py = |y: f64| (th / 2.0 - (y - view.cy) * view.ppu).round().clamp(0.0, th) as u32;
+                pass.set_scissor_rect(px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1));
+            }
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_stencil_reference(1);
             let bind = |pass: &mut wgpu::RenderPass, pos: &wgpu::Buffer, col: &wgpu::Buffer, lay: &wgpu::Buffer, v: usize, i: usize| {

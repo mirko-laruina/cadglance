@@ -11,12 +11,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use cadglance::container::Version;
-use cadglance::desktop::{GpuScene, LayerLook, Look, Target, TextBox, View, load_font, system_font_files};
+use cadglance::desktop::{GpuScene, LayerLook, Look, Pass, Target, View, load_font, system_font_files};
 use cadglance::drawing::Drawing;
 use cadglance::entities::P2;
-use cadglance::geom::Scene;
+use cadglance::geom::{IDENTITY, Scene, Xf};
 use cadglance::info::{EntityInfo, InfoValue, entity_details};
-use cadglance::pick::{Picker, SnapKind, apply, entity_segments, inst_xf};
+use cadglance::pick::{Hit, Picker, Snap, SnapKind, apply, entity_segments, inst_xf};
+use cadglance::sheet::{Measured, Sheet, Window, inverse, measured_points, sheets, window_at};
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -159,7 +160,7 @@ fn bench(path: &Path, software: bool) -> Result<(), String> {
         let mut times = Vec::new();
         for _ in 0..3 {
             let t = Instant::now();
-            let idx = gpu.render(&device, &queue, &target, v, &look, l.scene.layer0);
+            let idx = gpu.render(&device, &queue, &target, Pass { view: v, window: None, clear: true }, &look, l.scene.layer0);
             let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(idx), timeout: None });
             times.push(t.elapsed());
         }
@@ -678,7 +679,11 @@ impl Tool {
     }
 }
 
+const WARNING: Color32 = Color32::from_rgb(0xe0, 0x90, 0x10);
+
 struct Selection {
+    /// Through which view of the sheet (see `Doc::part`); the shapes are in the scene of the element.
+    view: Option<usize>,
     segs: Vec<[P2; 2]>,
     quad: Option<[P2; 4]>,
     info: Option<EntityInfo>,
@@ -692,12 +697,42 @@ struct LayerState {
     look: LayerLook,
 }
 
-struct Doc {
-    name: String,
-    drawing: Drawing,
+/// A scene ready to draw and pick.
+struct Part {
     scene: Scene,
     picker: Picker,
     gpu: GpuScene,
+}
+
+/// Zoom, "fit on the next frame", distances and areas of a page that is not on screen.
+type PageState = (View, bool, Vec<[P2; 2]>, Vec<Vec<P2>>);
+
+/// The model, or a layout.
+struct Page {
+    name: String,
+    /// None: the model.
+    sheet: Option<Sheet>,
+    /// Content of the sheet, built when it is first shown.
+    part: Option<Part>,
+    windows: Vec<Window>,
+    /// Edges of the paper, relative to the origin of the scene.
+    paper: Option<[f64; 4]>,
+    saved: Option<PageState>,
+}
+
+impl Page {
+    fn new(name: String, sheet: Option<Sheet>) -> Page {
+        Page { name, sheet, part: None, windows: Vec::new(), paper: None, saved: None }
+    }
+}
+
+struct Doc {
+    name: String,
+    drawing: Drawing,
+    model: Part,
+    /// The model, then the layouts.
+    pages: Vec<Page>,
+    page: usize,
     target: Option<Target>,
     tex: Option<egui::TextureId>,
     view: View,
@@ -718,38 +753,164 @@ struct Doc {
     pending: Vec<P2>,
     hover: Option<(P2, Option<SnapKind>)>,
     query: String,
-    matches: Vec<usize>,
+    /// View and index of the text box (see `Doc::part`).
+    matches: Vec<(Option<usize>, usize)>,
     match_index: Option<usize>,
     canvas: Rect,
 }
 
 impl Doc {
-    fn upload_layers(&mut self, queue: &wgpu::Queue) {
-        let looks: Vec<LayerLook> = self.layers.iter().map(|l| l.look).collect();
-        self.gpu.set_layers(queue, &looks);
-        self.version += 1;
+    /// The scene behind a view of the page on screen: None is the page itself.
+    fn part(&self, view: Option<usize>) -> &Part {
+        self.pages[self.page].part.as_ref().filter(|_| view.is_none()).unwrap_or(&self.model)
     }
 
-    fn layer_on(&self, l: u16) -> bool {
-        self.layers.get(l as usize).is_none_or(|s| s.look.on)
+    fn windows(&self) -> &[Window] {
+        &self.pages[self.page].windows
     }
 
-    fn text_visible(&self, b: &TextBox, texts: bool) -> bool {
-        texts && self.layer_on(b.layer)
+    /// From the scene behind a view to the page.
+    fn to_page(&self, view: Option<usize>) -> Xf {
+        view.and_then(|i| self.windows()[i].to_page).unwrap_or(IDENTITY)
+    }
+
+    fn bbox(&self) -> [f64; 4] {
+        let page = &self.pages[self.page];
+        page.paper.unwrap_or_else(|| {
+            page.windows.iter().fold(self.part(None).scene.bbox, |b, w| {
+                [b[0].min(w.rect[0]), b[1].min(w.rect[1]), b[2].max(w.rect[2]), b[3].max(w.rect[3])]
+            })
+        })
+    }
+
+    fn show_page(&mut self, i: usize, rs: &eframe::egui_wgpu::RenderState, font: ab_glyph::FontArc) {
+        if let (Some(s), None) = (&self.pages[i].sheet, &self.pages[i].part) {
+            let mut scene = Scene::build(&self.drawing, s.block);
+            scene.unit = ""; // the paper has no declared unit
+            let o = scene.origin;
+            let windows = s.viewports.iter().map(|v| Window::new(v, &self.model.scene, &scene)).collect();
+            let paper = s.paper.map(|r| [r[0] - o[0], r[1] - o[1], r[2] - o[0], r[3] - o[1]]);
+            let gpu = GpuScene::new(&rs.device, &rs.queue, &scene, self.model.gpu.samples, font);
+            let part = Some(Part { picker: Picker::new(&scene), gpu, scene });
+            self.pages[i] = Page { part, windows, paper, ..Page::new(self.pages[i].name.clone(), self.pages[i].sheet.take()) };
+        }
+        let leaving = (self.view, self.need_fit, std::mem::take(&mut self.measures), std::mem::take(&mut self.areas));
+        self.pages[self.page].saved = Some(leaving);
+        self.page = i;
+        (self.view, self.need_fit, self.measures, self.areas) = self.pages[i].saved.take().unwrap_or((self.view, true, Vec::new(), Vec::new()));
+        self.pending.clear();
+        self.hover = None;
+        self.selection = None;
+        self.cache = None;
+    }
+
+    /// Draws the page on screen: the model inside each view, then the sheet over it.
+    fn draw(&self, rs: &eframe::egui_wgpu::RenderState, target: &Target, look: &Look) -> wgpu::SubmissionIndex {
+        let (hw, hh) = (target.width as f64 / 2.0 / self.view.ppu, target.height as f64 / 2.0 / self.view.ppu);
+        let on_target = |r: &[f64; 4]| {
+            r[0] < self.view.cx + hw && r[2] > self.view.cx - hw && r[1] < self.view.cy + hh && r[3] > self.view.cy - hh
+        };
+        let mut clear = true;
+        let mut pass = |view: Option<usize>, window| {
+            let p = self.part(view);
+            let looks: Vec<LayerLook> =
+                self.layers.iter().enumerate().map(|(l, s)| LayerLook { on: self.layer_on(view, l as u16), ..s.look }).collect();
+            p.gpu.set_layers(&rs.queue, &looks);
+            let pass = Pass { view: self.view, window, clear: std::mem::take(&mut clear) };
+            p.gpu.render(&rs.device, &rs.queue, target, pass, look, p.scene.layer0)
+        };
+        for (i, w) in self.windows().iter().enumerate() {
+            if let Some(m) = w.to_page.filter(|_| on_target(&w.rect)) {
+                pass(Some(i), Some((m, w.rect)));
+            }
+        }
+        pass(None, None)
+    }
+
+    /// Nearest segment (with its view), or nearest snap point: on the sheet and through the view under `w`.
+    fn pick(&self, w: P2, tol: f64, want_seg: bool) -> (Option<(Option<usize>, Hit)>, Option<Snap>) {
+        let at = |view: Option<usize>, q: P2, tol: f64| {
+            let p = self.part(view);
+            p.picker.pick(&p.scene, q, tol, &|l| self.layer_on(view, l), want_seg)
+        };
+        let (hit, mut snap) = at(None, w, tol);
+        let mut hit = hit.map(|h| (None, h));
+        if let Some(i) = window_at(self.windows(), w) {
+            let m = self.to_page(Some(i));
+            let scale = m[0].hypot(m[1]);
+            let (h, s) = at(Some(i), apply(&inverse(&m), w[0], w[1]), tol / scale);
+            if let Some(h) = h.map(|h| Hit { dist: h.dist * scale, ..h }).filter(|h| hit.is_none_or(|(_, b)| h.dist < b.dist)) {
+                hit = Some((Some(i), h));
+            }
+            let s = s.map(|s| Snap { p: apply(&m, s.p[0], s.p[1]), dist: s.dist * scale, ..s });
+            // a point cut away by the frame is not on screen
+            if let Some(s) = s.filter(|s| self.windows()[i].contains(s.p) && snap.is_none_or(|b| s.dist < b.dist)) {
+                snap = Some(s);
+            }
+        }
+        (hit, snap)
+    }
+
+    fn text_at(&self, w: P2) -> Option<(Option<usize>, usize)> {
+        [Some(None), window_at(self.windows(), w).map(Some)].into_iter().flatten().find_map(|view| {
+            let m = inverse(&self.to_page(view));
+            let q = apply(&m, w[0], w[1]);
+            let boxes = &self.part(view).gpu.text_boxes;
+            boxes.iter().position(|b| self.layer_on(view, b.layer) && point_in_quad(&b.corners, q[0], q[1])).map(|i| (view, i))
+        })
+    }
+
+    /// Corners of a text on the page.
+    fn text_corners(&self, (view, i): (Option<usize>, usize)) -> [P2; 4] {
+        let m = self.to_page(view);
+        self.part(view).gpu.text_boxes[i].corners.map(|c| apply(&m, c[0], c[1]))
+    }
+
+    /// The points to measure, their unit, and a warning when the number can mislead.
+    fn measured(&self, pts: &[P2]) -> (Vec<P2>, &'static str, Option<&'static str>) {
+        let unit = self.model.scene.unit;
+        if self.page == 0 {
+            return (pts.to_vec(), unit, None);
+        }
+        let b = self.bbox();
+        let (pts, kind) = measured_points(self.windows(), pts, 1e-5 * (b[2] - b[0]).hypot(b[3] - b[1]));
+        match kind {
+            Measured::Model => (pts, unit, None),
+            Measured::AcrossViews => (
+                pts,
+                unit,
+                Some("The points are in different viewports, which can have different scales. This is the real distance in the model: the line on the sheet does not match it."),
+            ),
+            Measured::Paper => (pts, "", None),
+            Measured::Mixed => (pts, "", Some("Some points are outside the viewports: this is the distance on the paper, not the real one.")),
+        }
+    }
+
+    /// Is the layer shown, in general and in this view?
+    fn layer_on(&self, view: Option<usize>, l: u16) -> bool {
+        let l = l as usize;
+        self.layers.get(l).is_none_or(|s| s.look.on) && view.is_none_or(|i| self.windows()[i].hidden.get(l) != Some(&true))
     }
 
     fn run_search(&mut self, texts: bool) {
         let q = self.query.trim().to_lowercase();
-        self.matches = if q.is_empty() {
-            Vec::new()
-        } else {
-            (0..self.gpu.text_boxes.len())
-                .filter(|&i| {
-                    let b = &self.gpu.text_boxes[i];
-                    self.text_visible(b, texts) && self.scene.texts[b.text].value.to_lowercase().contains(&q)
-                })
-                .collect()
-        };
+        let mut matches = Vec::new();
+        if !q.is_empty() && texts {
+            let shown = (0..self.windows().len()).filter(|&i| self.windows()[i].to_page.is_some());
+            for view in std::iter::once(None).chain(shown.map(Some)) {
+                let p = self.part(view);
+                let found = (0..p.gpu.text_boxes.len()).filter(|&i| {
+                    let b = &p.gpu.text_boxes[i];
+                    let in_view = |v: usize| {
+                        let c = self.text_corners((view, i));
+                        self.windows()[v].contains([(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0])
+                    };
+                    self.layer_on(view, b.layer) && p.scene.texts[b.text].value.to_lowercase().contains(&q) && view.is_none_or(in_view)
+                });
+                matches.extend(found.map(|i| (view, i)));
+            }
+        }
+        self.matches = matches;
         self.match_index = None;
     }
 
@@ -764,7 +925,7 @@ impl Doc {
             None => n - 1,
         } as usize;
         self.match_index = Some(i);
-        let c = self.gpu.text_boxes[self.matches[i]].corners;
+        let c = self.text_corners(self.matches[i]);
         let (x0, x1) = c.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
         let (y0, y1) = c.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
         self.view.cx = (x0 + x1) / 2.0;
@@ -799,6 +960,10 @@ struct App {
     /// Help dialog tab: false = usage and shortcuts, true = file and drawing info.
     help_info: bool,
     show_recent: Option<Pos2>,
+    /// The layout menu is open: its button.
+    show_pages: Option<Rect>,
+    /// Page to show from the next frame.
+    next_page: Option<usize>,
     adapter: String,
     samples: u32,
     font: Option<ab_glyph::FontArc>,
@@ -1013,12 +1178,14 @@ impl App {
         self.settings.add_recent(&l.path);
         self.settings.save();
         let picker = Picker::new(&l.scene);
-        let mut doc = Doc {
+        let layouts = sheets(&l.drawing).into_iter().map(|s| Page::new(s.name.clone(), Some(s)));
+        self.show_pages = None;
+        self.doc = Some(Doc {
             name,
+            pages: std::iter::once(Page::new("Model".into(), None)).chain(layouts).collect(),
+            page: 0,
             drawing: l.drawing,
-            scene: l.scene,
-            picker,
-            gpu,
+            model: Part { scene: l.scene, picker, gpu },
             target: None,
             tex: None,
             view: View { cx: 0.0, cy: 0.0, ppu: 1.0 },
@@ -1040,9 +1207,7 @@ impl App {
             matches: Vec::new(),
             match_index: None,
             canvas: Rect::NOTHING,
-        };
-        doc.upload_layers(&rs.queue);
-        self.doc = Some(doc);
+        });
     }
 
     fn set_tool(&mut self, t: Tool) {
@@ -1069,9 +1234,17 @@ impl eframe::App for App {
             let font = self.font.get_or_insert_with(|| load_font(self.settings.default_font.as_deref()).0).clone();
             if let Some(d) = &mut self.doc {
                 // same texts in the same order: text box indices (search matches) stay valid
-                d.gpu = GpuScene::new(&rs.device, &rs.queue, &d.scene, self.samples, font);
-                d.upload_layers(&rs.queue);
+                for p in std::iter::once(&mut d.model).chain(d.pages.iter_mut().filter_map(|p| p.part.as_mut())) {
+                    p.gpu = GpuScene::new(&rs.device, &rs.queue, &p.scene, self.samples, font.clone());
+                }
                 d.version += 1;
+            }
+        }
+        if let Some(i) = self.next_page.take() {
+            let font = self.font.get_or_insert_with(|| load_font(self.settings.default_font.as_deref()).0).clone();
+            if let Some(d) = self.doc.as_mut().filter(|d| i < d.pages.len() && i != d.page) {
+                d.show_page(i, &rs, font);
+                d.run_search(self.settings.texts);
             }
         }
         if let Some(l) = self.upload.take() {
@@ -1124,10 +1297,11 @@ impl eframe::App for App {
         }
         self.toolbars(ctx, &pal);
         if self.settings.panel && self.doc.is_some() {
-            self.side_panel(ctx, &rs, &pal);
+            self.side_panel(ctx, &pal);
         }
         self.status(ctx, &pal);
         self.recent_menu(ctx, &pal);
+        self.page_menu(ctx, &pal);
         if self.show_help {
             self.help_window(ctx, &pal);
         }
@@ -1178,6 +1352,12 @@ impl App {
             return;
         }
         let Some(d) = &mut self.doc else { return };
+        for (k, i) in [(Key::PageUp, d.page.checked_sub(1)), (Key::PageDown, Some(d.page + 1))] {
+            if pressed(k) {
+                self.next_page = i;
+                ctx.request_repaint();
+            }
+        }
         if pressed(Key::F) {
             d.need_fit = true;
         }
@@ -1285,6 +1465,19 @@ impl App {
             p.group().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.horizontal(|ui| {
+                    if let Some(d) = self.doc.as_ref().filter(|d| d.pages.len() > 1) {
+                        let name = &d.pages[d.page].name;
+                        let mut short: String = name.chars().take(24).collect();
+                        if short.len() < name.len() {
+                            short.push('…');
+                        }
+                        let tip = format!("{name}\nModel and layouts (Page Up, Page Down)");
+                        let r = tool_button(ui, p, None, Some(&format!("{short}  ▼")), self.show_pages.is_some(), &tip);
+                        if r.clicked() {
+                            self.show_pages = if self.show_pages.is_some() { None } else { Some(r.rect) };
+                        }
+                        separator(ui, p);
+                    }
                     if tool_button(ui, p, Some(Icon::Panel), Some("Panel"), self.settings.panel, "Side panel (L)").clicked() {
                         self.settings.panel = !self.settings.panel;
                         self.settings.save();
@@ -1336,7 +1529,35 @@ impl App {
         }
     }
 
-    fn side_panel(&mut self, ctx: &egui::Context, rs: &eframe::egui_wgpu::RenderState, p: &Pal) {
+    fn page_menu(&mut self, ctx: &egui::Context, p: &Pal) {
+        let (Some(button), Some(d)) = (self.show_pages, &self.doc) else { return };
+        let r = egui::Area::new(egui::Id::new("pages")).fixed_pos(button.left_bottom() + vec2(-4.0, 8.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            p.group().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(ui, |ui| {
+                    ui.set_width(220.0);
+                    for (i, page) in d.pages.iter().enumerate() {
+                        let on = i == d.page;
+                        let name = RichText::new(&page.name).color(if on { Color32::WHITE } else { p.fg });
+                        let fill = if on { p.accent } else { p.panel };
+                        let b = egui::Button::new(name).fill(fill).stroke(Stroke::NONE).corner_radius(6).truncate().right_text("");
+                        if ui.add_sized(vec2(210.0, 28.0), b).clicked() {
+                            self.next_page = Some(i);
+                        }
+                    }
+                });
+            });
+        });
+        let outside = ctx.input(|i| {
+            i.pointer.any_click() && !i.pointer.interact_pos().is_some_and(|q| button.contains(q) || r.response.rect.contains(q))
+        });
+        if self.next_page.is_some() || outside {
+            self.show_pages = None;
+            ctx.request_repaint();
+        }
+    }
+
+    fn side_panel(&mut self, ctx: &egui::Context, p: &Pal) {
         let screen = ctx.content_rect();
         // stop above the bottom bar (its top from the previous frame)
         let bottom = if self.status_top > 0.0 { self.status_top } else { screen.bottom() - 52.0 };
@@ -1367,8 +1588,8 @@ impl App {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                         ui.set_width(SIDE_W - 24.0);
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
-                            Tab::Props => self.props_tab(ui, rs, p),
-                            Tab::Layers => self.layers_tab(ui, rs, p),
+                            Tab::Props => self.props_tab(ui, p),
+                            Tab::Layers => self.layers_tab(ui, p),
                             Tab::Look => self.look_tab(ui, p),
                         });
                     });
@@ -1377,14 +1598,15 @@ impl App {
         });
     }
 
-    fn props_tab(&mut self, ui: &mut Ui, rs: &eframe::egui_wgpu::RenderState, p: &Pal) {
+    fn props_tab(&mut self, ui: &mut Ui, p: &Pal) {
         let Some(d) = &mut self.doc else { return };
         let mut layer_action: Option<(usize, bool)> = None; // (layer, solo)
         match &d.selection {
-            Some(Selection { info: Some(info), batch, inst, segs, .. }) => {
-                let m = inst_xf(&d.scene, *inst);
-                let c = d.scene.centers[*batch];
-                let o = d.scene.origin;
+            Some(Selection { view, info: Some(info), batch, inst, segs, .. }) => {
+                let scene = &d.part(*view).scene;
+                let m = inst_xf(scene, *inst);
+                let c = scene.centers[*batch];
+                let o = scene.origin;
                 let s = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
                 let rot = m[1].atan2(m[0]).to_degrees();
                 ui.label(RichText::new(&info.type_name).font(strong_font(15.0)).color(p.fg));
@@ -1400,8 +1622,8 @@ impl App {
                             let w = apply(&m, q[0] - c[0], q[1] - c[1]);
                             format!("{}\n{}", fmt(w[0] + o[0], 3), fmt(w[1] + o[1], 3))
                         }
-                        InfoValue::Len(x) => fmt_len(x * s, d.scene.unit),
-                        InfoValue::Area(x) => fmt_area(x * s * s, d.scene.unit),
+                        InfoValue::Len(x) => fmt_len(x * s, scene.unit),
+                        InfoValue::Area(x) => fmt_area(x * s * s, scene.unit),
                         InfoValue::Ang(x) => format!("{}°", fmt(((x + rot) % 360.0 + 360.0) % 360.0, 2)),
                         InfoValue::Num(x) => fmt(*x, if x.fract() == 0.0 { 0 } else { 3 }),
                         InfoValue::Text(t) => t.clone(),
@@ -1410,10 +1632,10 @@ impl App {
                 }
                 if !segs.is_empty() {
                     let drawn: f64 = segs.iter().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
-                    rows.push(("Drawn length".into(), fmt_len(drawn, d.scene.unit)));
+                    rows.push(("Drawn length".into(), fmt_len(drawn, scene.unit)));
                 }
                 kv_table(ui, p, &rows);
-                if (s - 1.0).abs() > 1e-9 || d.scene.blocks[*batch].inst_count > 1 {
+                if (s - 1.0).abs() > 1e-9 || scene.blocks[*batch].inst_count > 1 {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(format!("Element inside a block: values converted to drawing coordinates (scale {}).", fmt(s, 4)))
@@ -1448,22 +1670,26 @@ impl App {
             if !solo {
                 d.selection = None;
             }
-            d.upload_layers(&rs.queue);
+            d.version += 1;
         }
         if !d.measures.is_empty() || !d.areas.is_empty() {
             section(ui, p, "Measurements");
             let mut remove: Option<(bool, usize)> = None;
-            let unit = d.scene.unit;
-            let items: Vec<(bool, usize, String)> = d
-                .measures
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (false, i, format!("Distance {}", fmt_len((m[1][0] - m[0][0]).hypot(m[1][1] - m[0][1]), unit))))
-                .chain(d.areas.iter().enumerate().map(|(i, a)| (true, i, format!("Area {} · perimeter {}", fmt_area(poly_area(a), unit), fmt_len(poly_perimeter(a), unit)))))
-                .collect();
-            for (is_area, i, text) in items {
+            let distances = d.measures.iter().enumerate().map(|(i, m)| {
+                let (q, unit, warning) = d.measured(m);
+                (false, i, format!("Distance {}", fmt_len((q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]), unit)), warning)
+            });
+            let areas = d.areas.iter().enumerate().map(|(i, a)| {
+                let (q, unit, warning) = d.measured(a);
+                (true, i, format!("Area {} · perimeter {}", fmt_area(poly_area(&q), unit), fmt_len(poly_perimeter(&q), unit)), warning)
+            });
+            let items: Vec<_> = distances.chain(areas).collect();
+            for (is_area, i, text, warning) in items {
                 hline(ui, p);
                 ui.horizontal(|ui| {
+                    if let Some(w) = warning {
+                        ui.label(RichText::new("⚠").color(WARNING)).on_hover_text(w);
+                    }
                     ui.label(text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tool_button(ui, p, Some(Icon::Delete), None, false, "Delete measurement").clicked() {
@@ -1484,7 +1710,7 @@ impl App {
         }
     }
 
-    fn layers_tab(&mut self, ui: &mut Ui, rs: &eframe::egui_wgpu::RenderState, p: &Pal) {
+    fn layers_tab(&mut self, ui: &mut Ui, p: &Pal) {
         let texts = self.settings.texts;
         let Some(d) = &mut self.doc else { return };
         ui.add(egui::TextEdit::singleline(&mut d.layer_filter).hint_text("Filter layers…").desired_width(f32::INFINITY).margin(vec2(8.0, 5.0)));
@@ -1542,7 +1768,7 @@ impl App {
             changed = true;
         }
         if changed {
-            d.upload_layers(&rs.queue);
+            d.version += 1;
             d.run_search(texts);
         }
     }
@@ -1711,7 +1937,7 @@ impl App {
                     };
                     let dec = (d.view.ppu.log10().ceil() as i32 + 1).clamp(0, 4) as usize;
                     let px = ctx.pixels_per_point() as f64 / d.view.ppu;
-                    let o = d.scene.origin;
+                    let o = d.part(None).scene.origin;
                     let (x, y) = match d.hover.map(|h| h.0) {
                         Some(w) => (fmt(w[0] + o[0], dec), fmt(w[1] + o[1], dec)),
                         None => ("—".into(), "—".into()),
@@ -1809,6 +2035,7 @@ impl App {
                         ("Distance", "M, two clicks · Shift = orthogonal"),
                         ("Area", "A, click the vertices · Enter or double click closes · ⌫ removes the last"),
                         ("Snap", "S · endpoints, midpoints, centers, quadrants, intersections"),
+                        ("Model and layouts", "menu at the top right · Page Up · Page Down"),
                         ("Search text", "/ or Ctrl+F · Enter next · Shift+Enter previous"),
                         ("Side panel", "L"),
                         ("Cancel", "Esc · Del clears all measurements"),
@@ -1869,7 +2096,7 @@ impl App {
         let want = (((pw as f32) * CACHE_MARGIN) as u32).clamp(1, max);
         let want_h = (((ph as f32) * CACHE_MARGIN) as u32).clamp(1, max);
         if d.target.as_ref().is_none_or(|t| t.width != want || t.height != want_h) {
-            let t = d.gpu.target(&rs.device, want, want_h);
+            let t = d.model.gpu.target(&rs.device, want, want_h);
             let mut r = rs.renderer.write();
             match d.tex {
                 Some(id) => r.update_egui_texture_from_wgpu_texture(&rs.device, &t.resolve_view, wgpu::FilterMode::Linear, id),
@@ -1879,7 +2106,7 @@ impl App {
             d.cache = None;
         }
         if d.need_fit {
-            d.view = fit_view(d.scene.bbox, pw, ph);
+            d.view = fit_view(d.bbox(), pw, ph);
             d.need_fit = false;
             d.last_change = Instant::now();
         }
@@ -1926,8 +2153,6 @@ impl App {
 
         let xf = Xform { rect, view: d.view, ppp };
         let tol = PICK_PX as f64 * xf.unit();
-        let layers_on: Vec<bool> = d.layers.iter().map(|l| l.look.on).collect();
-        let visible = move |l: u16| l == cadglance::geom::NO_LAYER || layers_on.get(l as usize).copied().unwrap_or(true);
 
         // hover: coordinates, and snap preview for the measuring tools (none in a PNG export)
         let measuring = matches!(self.tool, Tool::Measure | Tool::Area);
@@ -1935,7 +2160,7 @@ impl App {
         d.hover = pointer.map(|hp| {
             let w = xf.to_world(hp);
             if measuring && self.settings.snap && !resp.dragged() {
-                if let (_, Some(s)) = d.picker.pick(&d.scene, w, tol, &visible, false) {
+                if let (_, Some(s)) = d.pick(w, tol, false) {
                     return (s.p, Some(s.kind));
                 }
             }
@@ -1965,14 +2190,16 @@ impl App {
                 let w = xf.to_world(cp);
                 match self.tool {
                     Tool::Info => {
-                        let texts = self.settings.texts;
-                        let hit_text = d.gpu.text_boxes.iter().find(|b| d.text_visible(b, texts) && point_in_quad(&b.corners, w[0], w[1])).cloned();
-                        d.selection = if let Some(b) = hit_text {
-                            let batch = d.scene.texts[b.text].batch;
-                            Some(Selection { segs: vec![], quad: Some(b.corners), info: entity_details(&d.drawing, b.id as u64), batch, inst: b.inst })
-                        } else if let (Some(h), _) = d.picker.pick(&d.scene, w, tol, &visible, true) {
+                        let hit_text = if self.settings.texts { d.text_at(w) } else { None };
+                        d.selection = if let Some((view, i)) = hit_text {
+                            let p = d.part(view);
+                            let b = &p.gpu.text_boxes[i];
+                            let batch = p.scene.texts[b.text].batch;
+                            Some(Selection { view, segs: vec![], quad: Some(b.corners), info: entity_details(&d.drawing, b.id as u64), batch, inst: b.inst })
+                        } else if let (Some((view, h)), _) = d.pick(w, tol, true) {
                             (h.id != 0).then(|| Selection {
-                                segs: entity_segments(&d.scene, h.batch, h.inst, h.id),
+                                view,
+                                segs: entity_segments(&d.part(view).scene, h.batch, h.inst, h.id),
                                 quad: None,
                                 info: entity_details(&d.drawing, h.id as u64),
                                 batch: h.batch,
@@ -2014,7 +2241,7 @@ impl App {
             if idle >= SHARP_DELAY || d.cache.is_none() {
                 if let Some(t) = &d.target {
                     let t0 = Instant::now();
-                    let idx = d.gpu.render(&rs.device, &rs.queue, t, d.view, &look, d.scene.layer0);
+                    let idx = d.draw(rs, t, &look);
                     let _ = rs.device.poll(wgpu::PollType::Wait { submission_index: Some(idx), timeout: None });
                     d.last_sharp = t0.elapsed();
                     d.cache = Some((d.view, d.version));
@@ -2031,6 +2258,30 @@ impl App {
             painter.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
 
+        // ---- sheet: darker around the paper, thin frames around the views ----
+        let page = &d.pages[d.page];
+        let on_screen = |r: &[f64; 4]| Rect::from_min_max(xf.to_screen([r[0], r[3]]), xf.to_screen([r[2], r[1]]));
+        if let Some(r) = page.paper.as_ref().map(on_screen) {
+            let shade = Color32::from_black_alpha(if self.settings.bg_light() { 36 } else { 110 });
+            let q = r.intersect(rect);
+            if q.is_positive() {
+                for side in [
+                    Rect::from_min_max(rect.min, pos2(rect.right(), q.top())),
+                    Rect::from_min_max(pos2(rect.left(), q.bottom()), rect.max),
+                    Rect::from_min_max(pos2(rect.left(), q.top()), q.left_bottom()),
+                    Rect::from_min_max(q.right_top(), pos2(rect.right(), q.bottom())),
+                ] {
+                    painter.rect_filled(side, 0.0, shade);
+                }
+            } else {
+                painter.rect_filled(rect, 0.0, shade);
+            }
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, p.muted), egui::StrokeKind::Outside);
+        }
+        for w in &page.windows {
+            painter.rect_stroke(on_screen(&w.rect), 0.0, Stroke::new(1.0, p.muted), egui::StrokeKind::Middle);
+        }
+
         // ---- overlay (same drawing rules as the web viewer) ----
         let sel = self.settings.sel_color();
         let (plate, ink) = if self.settings.bg_light() {
@@ -2043,33 +2294,48 @@ impl App {
             let c = self.settings.outline_color.unwrap_or(self.settings.sel);
             Stroke::new(1.5, Color32::from_rgb(c[0], c[1], c[2]))
         });
-        let label = |at: Pos2, s: String| {
-            let galley = painter.layout_no_wrap(s, FontId::proportional(self.settings.label_size), ink);
+        let hovered_warning = std::cell::Cell::new(None);
+        let label = |at: Pos2, s: String, warning: Option<&'static str>| {
+            let font = FontId::proportional(self.settings.label_size);
+            let mut job = egui::text::LayoutJob::default();
+            if warning.is_some() {
+                job.append("⚠ ", 0.0, egui::TextFormat::simple(font.clone(), WARNING));
+            }
+            job.append(&s, 0.0, egui::TextFormat::simple(font, ink));
+            let galley = painter.layout_job(job);
             let r = Rect::from_center_size(at, galley.size() + vec2(12.0, 6.0) * k);
             painter.rect_filled(r, 4.0 * k, plate);
             if let Some(o) = outline {
                 painter.rect_stroke(r, 4.0 * k, o, egui::StrokeKind::Inside);
             }
             painter.galley(r.min + vec2(6.0, 3.0) * k, galley, ink);
+            if warning.is_some() && pointer.is_some_and(|q| r.contains(q)) {
+                hovered_warning.set(warning);
+            }
         };
         let dot = |w: P2| painter.circle_filled(xf.to_screen(w), 3.5, sel);
         let quad = |q: &[P2; 4], stroke: Stroke| {
             painter.add(egui::Shape::closed_line(q.iter().map(|w| xf.to_screen(*w)).collect(), stroke));
         };
         for (k, &mi) in d.matches.iter().enumerate() {
-            let b = &d.gpu.text_boxes[mi];
             let cur = d.match_index == Some(k);
-            quad(&b.corners, Stroke::new(if cur { 2.5 } else { 1.2 }, Color32::from_rgba_unmultiplied(255, 213, 74, if cur { 255 } else { 130 })));
+            quad(&d.text_corners(mi), Stroke::new(if cur { 2.5 } else { 1.2 }, Color32::from_rgba_unmultiplied(255, 213, 74, if cur { 255 } else { 130 })));
         }
         if let Some(s) = &d.selection {
+            let m = d.to_page(s.view);
+            let at = |q: &P2| apply(&m, q[0], q[1]);
+            // the part of the element cut away by the frame stays hidden
+            let painter = match s.view {
+                Some(i) => painter.with_clip_rect(on_screen(&d.windows()[i].rect).intersect(rect)),
+                None => painter.clone(),
+            };
             for [a, b] in &s.segs {
-                painter.line_segment([xf.to_screen(*a), xf.to_screen(*b)], Stroke::new(3.0, sel));
+                painter.line_segment([xf.to_screen(at(a)), xf.to_screen(at(b))], Stroke::new(3.0, sel));
             }
             if let Some(q) = &s.quad {
-                quad(q, Stroke::new(2.5, sel));
+                painter.add(egui::Shape::closed_line(q.iter().map(|c| xf.to_screen(at(c))).collect(), Stroke::new(2.5, sel)));
             }
         }
-        let unit = d.scene.unit;
         let area_shape = |pts: &[P2], done: bool| {
             let sp: Vec<Pos2> = pts.iter().map(|q| xf.to_screen(*q)).collect();
             // one mesh, not one shape per triangle: no antialiasing seams
@@ -2093,7 +2359,8 @@ impl App {
             if pts.len() > 2 {
                 let c = pts.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0], a[1] + q[1]]);
                 let c = [c[0] / pts.len() as f64, c[1] / pts.len() as f64];
-                label(xf.to_screen(c), format!("A {}   P {}", fmt_area(poly_area(pts), unit), fmt_len(poly_perimeter(pts), unit)));
+                let (q, unit, warning) = d.measured(pts);
+                label(xf.to_screen(c), format!("A {}   P {}", fmt_area(poly_area(&q), unit), fmt_len(poly_perimeter(&q), unit)), warning);
             }
         };
         for a in &d.areas {
@@ -2116,10 +2383,12 @@ impl App {
             }
             dot(a);
             dot(b);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let (q, unit, warning) = d.measured(&[a, b]);
+            let (dx, dy) = (q[1][0] - q[0][0], q[1][1] - q[0][1]);
             label(
                 pos2((sa.x + sb.x) / 2.0, (sa.y + sb.y) / 2.0 - 14.0 * k),
                 format!("{}   ΔX {}   ΔY {}   {}°", fmt_len(dx.hypot(dy), unit), fmt_len(dx, unit), fmt_len(dy, unit), fmt(dy.atan2(dx).to_degrees(), 2)),
+                warning,
             );
         };
         for m in &d.measures {
@@ -2154,6 +2423,10 @@ impl App {
                     painter.line_segment([s + vec2(-k, k), s + vec2(k, -k)], stroke);
                 }
             }
+        }
+        if let Some(w) = hovered_warning.get() {
+            let id = egui::Id::new("measure-warning");
+            egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), id, egui::PopupAnchor::Pointer).show(|ui| ui.label(w));
         }
         if let Some((a, b)) = self.zoom_rect {
             painter.rect(Rect::from_two_pos(a, b), 0.0, sel.gamma_multiply(0.1), Stroke::new(1.5, sel), egui::StrokeKind::Middle);
@@ -2254,6 +2527,8 @@ fn main() {
                 show_help: false,
                 help_info: false,
                 show_recent: None,
+                show_pages: None,
+                next_page: None,
                 adapter,
                 samples,
                 font: None,

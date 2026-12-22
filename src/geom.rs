@@ -16,7 +16,7 @@ use crate::text::{clean_text, json_str, mtext_paragraphs};
 
 /// 2D affine transform: x' = a x + c y + e, y' = b x + d y + f.
 pub type Xf = [f64; 6];
-const IDENTITY: Xf = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub const IDENTITY: Xf = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const MIRROR_X: Xf = [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// Instance colors: RGBA used for ByBlock entities, RGBA used for ByLayer entities on layer 0.
 type InstColors = [[u8; 4]; 2];
@@ -80,6 +80,8 @@ pub struct Scene {
     pub layers_json: String,
     /// Same layers as `layers_json`: name, color, initially visible.
     pub layer_list: Vec<(String, [u8; 3], bool)>,
+    /// Handles of the same layers.
+    pub layer_handles: Vec<u64>,
     pub layer0: u16,
     pub blocks: Vec<BlockDraw>,
     /// JSON objects, one per text, in block-local coordinates relative to the block center.
@@ -364,6 +366,11 @@ impl Scene {
         const CHUNK: usize = 4096;
         let mut jobs: Vec<(u64, &[u64])> = Vec::new();
         for (&bh, b) in &d.blocks {
+            // the content of the other spaces is never drawn here
+            let space = ["*model_space", "*paper_space"].iter().any(|s| b.name.to_ascii_lowercase().starts_with(s));
+            if space && bh != model_space {
+                continue;
+            }
             content.insert(bh, Content::default());
             jobs.extend(b.entities.chunks(CHUNK).map(|c| (bh, c)));
         }
@@ -473,6 +480,7 @@ impl Scene {
                     (l.name.clone(), [c[0], c[1], c[2]], l.flags & 3 == 0)
                 })
                 .collect(),
+            layer_handles: colors.sorted.iter().map(|l| l.handle).collect(),
             layer0: colors.layer_idx(colors.layer0.unwrap_or(0)),
             blocks: Vec::new(),
             texts: Vec::new(),

@@ -4,8 +4,8 @@ use cadglance::crc::crc8;
 use cadglance::drawing::Drawing;
 use cadglance::entities::Kind;
 use cadglance::geom::Scene;
-use cadglance::pick::{Picker, SnapKind};
-use cadglance::sheet::sheets;
+use cadglance::pick::{Picker, SnapKind, apply};
+use cadglance::sheet::{Window, sheets};
 
 const LAYER: u64 = 0x10;
 const MODEL_SPACE: u64 = 0x20;
@@ -371,6 +371,13 @@ fn places_the_model_on_the_sheet() {
     assert_eq!(at(50.0, 20.0), [147.0, 96.0], "the target is 30, 40 away from the center of the view");
     assert_eq!(at(150.0, 20.0), [147.0, 106.0], "the x axis of the model goes up");
     assert_eq!(side.to_paper, None);
+
+    let (model, page) = (Scene::build(&d, MODEL_SPACE), Scene::build(&d, PAPER_SPACE));
+    assert!(page.blocks.is_empty(), "the views are not lines of the sheet");
+    let w = Window::new(plan, &model, &page);
+    assert_eq!(w.hidden, [true], "WALLS is frozen in this view");
+    let [x, y] = apply(&w.to_page.unwrap(), 50.0 - model.origin[0], 20.0 - model.origin[1]);
+    assert_eq!([x + page.origin[0], y + page.origin[1]].map(|v| (v * 1e6).round() / 1e6), [147.0, 96.0]);
 }
 
 #[test]
