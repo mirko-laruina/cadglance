@@ -2,7 +2,7 @@
 
 use crate::drawing::Drawing;
 use crate::entities::{Kind, P2};
-use crate::geom::{Scene, Xf};
+use crate::geom::Xf;
 use crate::pick::apply;
 
 /// Bits of the viewport status.
@@ -39,7 +39,7 @@ pub fn sheets(d: &Drawing) -> Vec<Sheet> {
         }
         let views = b.entities.iter().filter_map(|h| d.entities.get(h)).filter_map(|e| view(&e.kind));
         // The first viewport of a layout is the sheet itself.
-        let viewports: Vec<SheetView> = views.skip(1).collect();
+        let viewports: Vec<SheetView> = views.skip(1).filter(|v| v.rect.iter().all(|x| x.is_finite())).collect();
         let is_viewport = |h: &u64| matches!(d.entities.get(h).map(|e| &e.kind), Some(Kind::Viewport { .. }));
         if viewports.is_empty() && b.entities.iter().all(is_viewport) {
             continue;
@@ -73,6 +73,7 @@ fn view(k: &Kind) -> Option<SheetView> {
             c[1] - scale * view_center[1] - sin * tx - cos * ty,
         ]
     });
+    let to_paper = to_paper.filter(|m: &Xf| m.iter().all(|x| x.is_finite()));
     let rect = [c[0] - width / 2.0, c[1] - height / 2.0, c[0] + width / 2.0, c[1] + height / 2.0];
     Some(SheetView { rect, to_paper, frozen_layers: frozen_layers.clone() })
 }
@@ -88,8 +89,9 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(v: &SheetView, model: &Scene, page: &Scene) -> Window {
-        let ([mx, my], [px, py]) = (model.origin, page.origin);
+    /// `layers` are the handles of the layers of the scenes, in their order.
+    pub fn new(v: &SheetView, model_origin: P2, layers: &[u64], page_origin: P2) -> Window {
+        let ([mx, my], [px, py]) = (model_origin, page_origin);
         let to_page = v.to_paper.map(|m| {
             let [x, y] = apply(&m, mx, my);
             [m[0], m[1], m[2], m[3], x - px, y - py]
@@ -98,7 +100,7 @@ impl Window {
         Window {
             rect: [x0 - px, y0 - py, x1 - px, y1 - py],
             to_page,
-            hidden: model.layer_handles.iter().map(|h| v.frozen_layers.contains(h)).collect(),
+            hidden: layers.iter().map(|h| v.frozen_layers.contains(h)).collect(),
         }
     }
 

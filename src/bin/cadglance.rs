@@ -788,7 +788,8 @@ impl Doc {
             let mut scene = Scene::build(&self.drawing, s.block);
             scene.unit = ""; // the paper has no declared unit
             let o = scene.origin;
-            let windows = s.viewports.iter().map(|v| Window::new(v, &self.model.scene, &scene)).collect();
+            let model = &self.model.scene;
+            let windows = s.viewports.iter().map(|v| Window::new(v, model.origin, &model.layer_handles, scene.origin)).collect();
             let paper = s.paper.map(|r| [r[0] - o[0], r[1] - o[1], r[2] - o[0], r[3] - o[1]]);
             let gpu = GpuScene::new(&rs.device, &rs.queue, &scene, self.model.gpu.samples, font);
             let part = Some(Part { picker: Picker::new(&scene), gpu, scene });

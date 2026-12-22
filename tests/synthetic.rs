@@ -374,7 +374,7 @@ fn places_the_model_on_the_sheet() {
 
     let (model, page) = (Scene::build(&d, MODEL_SPACE), Scene::build(&d, PAPER_SPACE));
     assert!(page.blocks.is_empty(), "the views are not lines of the sheet");
-    let w = Window::new(plan, &model, &page);
+    let w = Window::new(plan, model.origin, &model.layer_handles, page.origin);
     assert_eq!(w.hidden, [true], "WALLS is frozen in this view");
     let [x, y] = apply(&w.to_page.unwrap(), 50.0 - model.origin[0], 20.0 - model.origin[1]);
     assert_eq!([x + page.origin[0], y + page.origin[1]].map(|v| (v * 1e6).round() / 1e6), [147.0, 96.0]);

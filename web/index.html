@@ -27,9 +27,12 @@
     border-radius: 6px; padding: 5px 8px; cursor: pointer; color: var(--fg); white-space: nowrap; }
   .btn:hover { background: var(--panel2); }
   .btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
+  .btn[hidden], .sep[hidden] { display: none; }
   .btn.outline { border-color: var(--line); }
   .btn svg { width: 16px; height: 16px; flex: none; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #page { width: auto; max-width: 24ch; text-overflow: ellipsis; background: var(--panel); }
+  .warn { color: #e09010; cursor: help; }
   .sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 4px; }
 
   #top { position: fixed; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: center;
@@ -94,6 +97,7 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
   kbd { display: inline-block; min-width: 20px; text-align: center; padding: 1px 5px; border: 1px solid var(--line);
     border-bottom-width: 2px; border-radius: 4px; background: var(--panel2); font: 12px ui-monospace, monospace; }
+  #loading[hidden] { display: none; }
   #loading { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--muted); }
 
   @media (max-width: 760px) {
@@ -141,6 +145,8 @@
   </div>
   <span class="spacer"></span>
   <div class="group">
+    <select class="btn" id="page" title="Model and layouts (Page Up, Page Down)" aria-label="Model and layouts" hidden></select>
+    <span class="sep" id="pageSep" hidden></span>
     <button class="btn" id="bPanel" aria-pressed="true" title="Side panel (L)"><svg><use href="#i-panel"/></svg><span class="label">Panel</span></button>
     <button class="btn" id="bPng" title="Save the view as a PNG image"><svg><use href="#i-png"/></svg><span class="label">PNG</span></button>
     <button class="btn" id="bHelp" title="Commands and shortcuts (?)" aria-label="Help"><svg><use href="#i-help"/></svg></button>
@@ -187,7 +193,7 @@
 
 <div id="status">
   <div class="group"><button class="btn" id="bSnap" aria-pressed="true" title="Snap to endpoints, midpoints, centers, quadrants and intersections (S)"><svg><use href="#i-snap"/></svg><span class="label">Snap</span></button></div>
-  <div class="group" id="coords" title="Cursor coordinates (model space)"><span class="k">X</span><span class="v" id="cX">—</span><span class="k">Y</span><span class="v" id="cY">—</span><span class="k">1 px =</span><span class="v" id="cS">—</span></div>
+  <div class="group" id="coords" title="Cursor coordinates"><span class="k">X</span><span class="v" id="cX">—</span><span class="k">Y</span><span class="v" id="cY">—</span><span class="k">1 px =</span><span class="v" id="cS">—</span></div>
   <div class="group" id="hint" aria-live="polite"></div>
 </div>
 
@@ -203,6 +209,7 @@
       <tr><td>Area</td><td><kbd>A</kbd>, click the vertices · <kbd>Enter</kbd> or double click closes · <kbd>⌫</kbd> removes the last</td></tr>
       <tr><td>Snap</td><td><kbd>S</kbd> · endpoints, midpoints, centers, quadrants, intersections</td></tr>
       <tr><td>Search text</td><td><kbd>/</kbd> · <kbd>Enter</kbd> next · <kbd>Shift</kbd>+<kbd>Enter</kbd> previous</td></tr>
+      <tr><td>Model and layouts</td><td>menu at the top right · <kbd>Page Up</kbd> · <kbd>Page Down</kbd></td></tr>
       <tr><td>Side panel</td><td><kbd>L</kbd></td></tr>
       <tr><td>Cancel</td><td><kbd>Esc</kbd> · <kbd>Del</kbd> clears all measurements</td></tr>
     </table>
@@ -302,7 +309,7 @@ layout(location=6) in vec4 iCL;
 layout(location=7) in uint lay;
 layout(location=8) in uvec2 iLay;  // layer for layer-0 entities inside, top-level INSERT layer
 uniform vec2 uCenter;
-uniform vec2 uScale;
+uniform mat2 uAxes;
 uniform uint uLayer0;
 ${COLOR_GLSL}
 out vec4 vCol;
@@ -310,7 +317,7 @@ void main() {
   uint eff = (lay == uLayer0 && iLay.x != 65535u) ? iLay.x : lay;
   if (!layerVisible(eff)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 w = iX * pos.x + iY * pos.y + iT;
-  gl_Position = vec4((w - uCenter) * uScale, 0.0, 1.0);
+  gl_Position = vec4(uAxes * (w - uCenter), 0.0, 1.0);
   float m = col.a * 255.0;
   vec3 c = m > 2.0 ? col.rgb : (m < 0.5 ? iCB.rgb : iCL.rgb);
   vCol = vec4(themed(c, eff), 1.0);
@@ -319,7 +326,7 @@ precision mediump float;
 in vec4 vCol;
 out vec4 o;
 void main() { o = vCol; }`);
-const sU = uniforms(sceneProg, ["uCenter", "uScale", "uLayer0", ...COLOR_UNIFORMS]);
+const sU = uniforms(sceneProg, ["uCenter", "uAxes", "uLayer0", ...COLOR_UNIFORMS]);
 
 // Texts: glyph quads already in world coordinates (relative to origin).
 const textProg = program(`#version 300 es
@@ -328,13 +335,13 @@ layout(location=1) in vec2 uv;
 layout(location=2) in vec4 col;
 layout(location=3) in uvec2 lays;  // effective layer, top-level INSERT layer
 uniform vec2 uCenter;
-uniform vec2 uScale;
+uniform mat2 uAxes;
 ${COLOR_GLSL}
 out vec2 vUv;
 out vec4 vCol;
 void main() {
   if (!layerVisible(lays.x)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-  gl_Position = vec4((pos - uCenter) * uScale, 0.0, 1.0);
+  gl_Position = vec4(uAxes * (pos - uCenter), 0.0, 1.0);
   vUv = uv;
   vCol = vec4(themed(col.rgb, lays.x), 1.0);
 }`, `#version 300 es
@@ -344,7 +351,7 @@ in vec2 vUv;
 in vec4 vCol;
 out vec4 o;
 void main() { o = vec4(vCol.rgb, texture(uAtlas, vUv).a); }`);
-const tU = uniforms(textProg, ["uCenter", "uScale", "uAtlas", ...COLOR_UNIFORMS]);
+const tU = uniforms(textProg, ["uCenter", "uAxes", "uAtlas", ...COLOR_UNIFORMS]);
 
 // Present: the cache texture as a quad placed in world coordinates.
 const quadProg = program(`#version 300 es
@@ -365,9 +372,14 @@ out vec4 o;
 void main() { o = texture(uTex, vUv); }`);
 const qU = uniforms(quadProg, ["uRect", "uCenter", "uScale", "uTex"]);
 
-let meta = null, data = null, layers = [];
-let sceneVao, quadVao, textVao, textCount = 0, atlasTex = null, layerTex = null;
-const bufs = {};
+let meta = null, layers = [];             // meta: of the model
+let quadVao, layerTex = null;
+// Page 0 is the model, then the layouts: { name, part, windows, paper, saved }. A part is a scene with its
+// GPU buffers and texts; a window is a view of the model on a layout: { rect, toPage, hidden (layers) }.
+let pages = [], page = 0;
+const windows = () => pages[page].windows;
+// The scene behind a window of the page on screen; null: the page itself.
+const partOf = (w) => pages[w ? 0 : page].part;
 const view = { cx: 0, cy: 0, ppu: 1 };   // center (world, relative to origin), device px per unit
 let cache = null, lastSharpMs = 0, sharpTimer = 0, framePending = false, zoom = null;
 
@@ -378,7 +390,9 @@ function fitBox(x0, y0, x1, y1, margin = 0.95) {
   view.ppu = margin * Math.min(canvas.width / Math.max(x1 - x0, 1e-9), canvas.height / Math.max(y1 - y0, 1e-9));
   zoom = null;
 }
-const fit = () => fitBox(...meta.bbox);
+const pageBox = () => pages[page].paper || windows().reduce((b, { rect: r }) =>
+  [Math.min(b[0], r[0]), Math.min(b[1], r[1]), Math.max(b[2], r[2]), Math.max(b[3], r[3])], partOf(null).meta.bbox);
+const fit = () => fitBox(...pageBox());
 function resize() {
   for (const c of [canvas, ov]) {
     c.width = Math.round(c.clientWidth * dpr());
@@ -425,7 +439,7 @@ function makeCache() {
   cache = { msRb, dsRb, msFbo, fbo, tex, w, h, view: null };
 }
 
-function bindBatch(posBuf, colBuf, layBuf, vStart, iStart) {
+function bindBatch(bufs, posBuf, colBuf, layBuf, vStart, iStart) {
   gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, vStart * 8);
   gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
@@ -462,12 +476,40 @@ function renderCache() {
   gl.clearColor(bg[0], bg[1], bg[2], 1);
   gl.clearStencil(0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-  const sx = 2 * view.ppu / cache.w, sy = 2 * view.ppu / cache.h;
+  // the model inside each window, then the page over it
+  gl.enable(gl.SCISSOR_TEST);
+  for (const w of windows()) {
+    if (!w.toPage) continue;
+    const at = (v, c, size) => Math.round(Math.min(Math.max((v - c) * view.ppu + size / 2, 0), size));
+    const x0 = at(w.rect[0], view.cx, cache.w), x1 = at(w.rect[2], view.cx, cache.w);
+    const y0 = at(w.rect[1], view.cy, cache.h), y1 = at(w.rect[3], view.cy, cache.h);
+    if (x1 <= x0 || y1 <= y0) continue;
+    gl.scissor(x0, y0, x1 - x0, y1 - y0);
+    drawPart(w);
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  drawPart(null);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cache.msFbo);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, cache.fbo);
+  gl.blitFramebuffer(0, 0, cache.w, cache.h, 0, 0, cache.w, cache.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, cache.tex);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  cache.view = { cx: view.cx, cy: view.cy, ppu: view.ppu };
+  lastSharpMs = performance.now() - t; // CPU submit time only
+}
 
+// Draws the scene behind a window (null: the page itself) into the bound framebuffer.
+function drawPart(w) {
+  const { meta, bufs, sceneVao, textVao, textCount, atlasTex } = partOf(w);
+  const m = w ? w.toPage : IDENTITY, sx = 2 * view.ppu / cache.w, sy = 2 * view.ppu / cache.h;
+  const center = xfApply(inverse(m), view.cx, view.cy), axes = [m[0] * sx, m[1] * sy, m[2] * sx, m[3] * sy];
+  uploadLayers(w);
   gl.useProgram(sceneProg);
   gl.bindVertexArray(sceneVao);
-  gl.uniform2f(sU.uCenter, view.cx, view.cy);
-  gl.uniform2f(sU.uScale, sx, sy);
+  gl.uniform2fv(sU.uCenter, center);
+  gl.uniformMatrix2fv(sU.uAxes, false, axes);
   gl.uniform1ui(sU.uLayer0, meta.layer0);
   setColorUniforms(sU);
   if (settings.fills) {
@@ -476,7 +518,7 @@ function renderCache() {
     gl.stencilMask(1);
     for (const [, , fStart, fCount, iStart, iCount] of meta.blocks) {
       if (!fCount) continue;
-      bindBatch(bufs.fillPos, bufs.fillCol, bufs.fillLay, fStart, iStart);
+      bindBatch(bufs, bufs.fillPos, bufs.fillCol, bufs.fillLay, fStart, iStart);
       gl.colorMask(false, false, false, false);
       gl.stencilFunc(gl.ALWAYS, 0, 1);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
@@ -490,14 +532,14 @@ function renderCache() {
   }
   for (const [vStart, vCount, , , iStart, iCount] of meta.blocks) {
     if (!vCount) continue;
-    bindBatch(bufs.pos, bufs.col, bufs.lay, vStart, iStart);
+    bindBatch(bufs, bufs.pos, bufs.col, bufs.lay, vStart, iStart);
     gl.drawArraysInstanced(gl.LINES, 0, vCount, iCount);
   }
   if (textCount && settings.texts) {
     gl.useProgram(textProg);
     gl.bindVertexArray(textVao);
-    gl.uniform2f(tU.uCenter, view.cx, view.cy);
-    gl.uniform2f(tU.uScale, sx, sy);
+    gl.uniform2fv(tU.uCenter, center);
+    gl.uniformMatrix2fv(tU.uAxes, false, axes);
     setColorUniforms(tU);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, atlasTex);
@@ -508,15 +550,6 @@ function renderCache() {
     gl.disable(gl.BLEND);
   }
   gl.bindVertexArray(null);
-  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cache.msFbo);
-  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, cache.fbo);
-  gl.blitFramebuffer(0, 0, cache.w, cache.h, 0, 0, cache.w, cache.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, cache.tex);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  cache.view = { cx: view.cx, cy: view.cy, ppu: view.ppu };
-  lastSharpMs = performance.now() - t; // CPU submit time only
 }
 
 function present() {
@@ -572,23 +605,34 @@ function stepZoom() {
 }
 
 // ---------- instances and layers ----------
-function instXf(i) {
+function instXf({ data }, i) {
   const a = data.inst;
   return [a[i * 6], a[i * 6 + 1], a[i * 6 + 2], a[i * 6 + 3], a[i * 6 + 4], a[i * 6 + 5]];
 }
 const xfApply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-function instColor(i, c) {
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+function inverse(m) {
+  const det = m[0] * m[3] - m[1] * m[2], a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
+  return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+}
+const inWindow = (w, [x, y]) => x >= w.rect[0] && x <= w.rect[2] && y >= w.rect[1] && y <= w.rect[3];
+// The window at a point of the page: the one drawn last.
+const windowAt = (p) => windows().findLast((w) => w.toPage && inWindow(w, p)) || null;
+const toPage = (w, p) => (w ? xfApply(w.toPage, p[0], p[1]) : p);
+const fromPage = (w, p) => (w ? xfApply(inverse(w.toPage), p[0], p[1]) : p);
+function instColor({ data }, i, c) {
   if (c[3] === 255) return c;
   const o = i * 8 + (c[3] === 0 ? 0 : 4), ic = data.instCol;
   return [ic[o], ic[o + 1], ic[o + 2], ic[o + 3]];
 }
-const effLayer = (lay, inst) => (lay === meta.layer0 && data.instLay[inst * 2] !== NO_LAYER) ? data.instLay[inst * 2] : lay;
-const layerOn = (l) => l === NO_LAYER || !layers[l] || layers[l].on;
+const effLayer = ({ meta, data }, lay, inst) => (lay === meta.layer0 && data.instLay[inst * 2] !== NO_LAYER) ? data.instLay[inst * 2] : lay;
+const layerOn = (l, w) => l === NO_LAYER || !layers[l] || (layers[l].on && !w?.hidden.includes(l));
 
-function uploadLayers() {
+// The layer table for the shaders, with the layers hidden in window `w`.
+function uploadLayers(w) {
   const n = Math.max(1, layers.length), px = new Uint8Array(n * 2 * 4);
   layers.forEach((l, i) => {
-    px[i * 4] = l.on ? 255 : 0;
+    px[i * 4] = layerOn(i, w) ? 255 : 0;
     px[i * 4 + 1] = l.color ? 255 : 0;
     px[i * 4 + 3] = 255;
     const c = l.color ? hex2rgb(l.color) : l.base;
@@ -600,7 +644,9 @@ function uploadLayers() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  if (meta) settings.layersByFile[meta.file] = Object.fromEntries(layers.filter((l) => !l.on !== !l.dwgOn || l.color).map((l) => [l.name, { on: l.on, color: l.color }]));
+}
+function saveLayers() {
+  settings.layersByFile[meta.file] = Object.fromEntries(layers.filter((l) => !l.on !== !l.dwgOn || l.color).map((l) => [l.name, { on: l.on, color: l.color }]));
   save();
 }
 
@@ -655,7 +701,7 @@ function cadWidth(t) {
 
 // Per style: median of (AutoCAD width / browser width) over the texts where both are known.
 // The browser lacks the CAD fonts (SHX, special TTF); this keeps text lengths close to the original.
-function styleRatios(atlas) {
+function styleRatios(meta, atlas) {
   const by = new Map();
   for (const t of meta.texts) {
     const cad = cadWidth(t), fw = fontWidth(t.s, t.h, t.wf || 1, atlas);
@@ -669,8 +715,7 @@ function styleRatios(atlas) {
 // Layout of one text in its own frame (u along the baseline, v up), drawing units.
 // `scale` stretches the browser font to the CAD width. Returns
 // { anchor, rot, glyphs: [{ch, u, v, k, wf}], box: [u0, v0, u1, v1], ob }.
-function layoutText(t, atlas, scale) {
-  const style = meta.styles[t.st];
+function layoutText(t, style, atlas, scale) {
   let h = t.h, rot = t.r;
   let wf = (t.k === 1 ? (style?.wf || 1) : (t.wf || 1)) * scale;
   const ob = t.k === 1 ? (style?.ob || 0) : (t.ob || 0);
@@ -737,25 +782,26 @@ function layoutText(t, atlas, scale) {
   return { anchor, rot, glyphs, box, ob: Math.tan(ob) };
 }
 
-let textBoxes = [];   // { text, inst, lay (effective), corners: [[x,y]x4] (world rel. origin), id }
-function buildTexts() {
+// Text boxes: { text, inst, lay (effective), corners: [[x,y]x4] (world rel. origin), id }
+function buildTexts(part) {
+  const { meta, data } = part;
   const chars = new Set();
   for (const t of meta.texts) for (const ch of t.s) if (ch.trim()) chars.add(ch);
   const atlas = buildAtlas([...chars]);
-  atlasTex = atlas.tex;
+  part.atlasTex = atlas.tex;
   const pos = [], uv = [], col = [], lay = [];
-  textBoxes = [];
-  const ratios = styleRatios(atlas);
+  const textBoxes = part.textBoxes = [];
+  const ratios = styleRatios(meta, atlas);
   for (const t of meta.texts) {
     const cad = cadWidth(t), fw = fontWidth(t.s, t.h, t.wf || 1, atlas);
     const scale = cad && fw > 0 ? cad / fw : ratios.get(t.st) ?? 1;
-    const L = layoutText(t, atlas, scale);
+    const L = layoutText(t, meta.styles[t.st], atlas, scale);
     const [, , , , iStart, iCount] = meta.blocks[t.b];
     const cs = Math.cos(L.rot), sn = Math.sin(L.rot);
     // text frame (u, v) -> block-local (relative to the batch center)
     const local = (u, v) => { const uu = u + v * L.ob; return [L.anchor[0] + uu * cs - v * sn, L.anchor[1] + uu * sn + v * cs]; };
     for (let i = iStart; i < iStart + iCount; i++) {
-      const m = instXf(i), c = instColor(i, t.c), eff = effLayer(t.l, i), top = data.instLay[i * 2 + 1];
+      const m = instXf(part, i), c = instColor(part, i, t.c), eff = effLayer(part, t.l, i), top = data.instLay[i * 2 + 1];
       const w = (u, v) => { const p = local(u, v); return xfApply(m, p[0], p[1]); };
       for (const g of L.glyphs) {
         const G = atlas.glyphs.get(g.ch);
@@ -771,9 +817,9 @@ function buildTexts() {
       textBoxes.push({ text: t, inst: i, lay: eff, id: t.id, corners: [w(b0, b1), w(b2, b1), w(b2, b3), w(b0, b3)] });
     }
   }
-  textCount = pos.length / 2;
-  textVao = gl.createVertexArray();
-  gl.bindVertexArray(textVao);
+  part.textCount = pos.length / 2;
+  part.textVao = gl.createVertexArray();
+  gl.bindVertexArray(part.textVao);
   const add = (loc, arr, size, type, norm, integer) => {
     const b = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -787,13 +833,13 @@ function buildTexts() {
   add(3, new Uint16Array(lay), 2, gl.UNSIGNED_SHORT, false, true);
   gl.bindVertexArray(null);
 }
-const textVisible = (b) => settings.texts && layerOn(b.lay);
+const textVisible = (b, w) => settings.texts && layerOn(b.lay, w);
 
 // ---------- picking ----------
-let batchBox = [];   // local bbox per batch: [minx, miny, maxx, maxy]
-function computeBatchBoxes() {
+// Local bbox per batch: [minx, miny, maxx, maxy]
+function computeBatchBoxes({ meta, data }) {
   const p = data.pos;
-  batchBox = meta.blocks.map(([vStart, vCount, , , , , sStart, sCount]) => {
+  return meta.blocks.map(([vStart, vCount, , , , , sStart, sCount]) => {
     const b = [Infinity, Infinity, -Infinity, -Infinity];
     const add = (x, y) => { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; };
     for (let k = vStart; k < vStart + vCount; k++) add(p[k * 2], p[k * 2 + 1]);
@@ -829,15 +875,30 @@ function crossing(s, t) {
   return [s.a[0] + u * rx, s.a[1] + u * ry];
 }
 
-// Within `tol` world units: nearest visible segment with `wantSeg`, nearest snap point without.
-function pick(wx, wy, tol, wantSeg = true) {
+// Nearest on the page and through the window under the point (see Doc::pick in src/bin/cadglance.rs).
+function pickPage(x, y, tol, wantSeg = true) {
+  let { seg, snap } = pick(null, x, y, tol, wantSeg);
+  const w = windowAt([x, y]);
+  if (w) {
+    const s = Math.hypot(w.toPage[0], w.toPage[1]), r = pick(w, ...fromPage(w, [x, y]), tol / s, wantSeg);
+    if (r.seg && (!seg || r.seg.d * s < seg.d)) seg = r.seg;
+    // a point cut away by the frame is not on screen
+    const q = r.snap && toPage(w, r.snap.p);
+    if (q && inWindow(w, q) && (!snap || r.snap.d * s < snap.d)) snap = { ...r.snap, p: q };
+  }
+  return { seg, snap };
+}
+
+// In the scene behind window `w`, within `tol` of its units: nearest visible segment with `wantSeg`, nearest snap point without.
+function pick(w, wx, wy, tol, wantSeg) {
+  const part = partOf(w), { meta, data, batchBox } = part;
   const p = data.pos, ids = data.ids, ly = data.lay, near = [];
   let seg = null, segD = tol, snap = null, snapD = tol;
   meta.blocks.forEach(([vStart, vCount, , , iStart, iCount, sStart, sCount], bi) => {
     if (!vCount) return;
     const bb = batchBox[bi];
     for (let i = iStart; i < iStart + iCount; i++) {
-      const m = instXf(i);
+      const m = instXf(part, i);
       const det = m[0] * m[3] - m[1] * m[2];
       if (Math.abs(det) < 1e-30) continue;
       const s = Math.sqrt(Math.abs(det));
@@ -848,11 +909,11 @@ function pick(wx, wy, tol, wantSeg = true) {
       const inherit = data.instLay[i * 2];
       const hidden = (l) => {
         const eff = l === meta.layer0 && inherit !== NO_LAYER ? inherit : l;
-        return eff !== NO_LAYER && layers[eff] && !layers[eff].on;
+        return !layerOn(eff, w);
       };
       const trySnap = (x, y, kind) => {
         const d = Math.hypot(x - lx, y - ly2) * s * SNAP_WEIGHT[kind];
-        if (d < snapD) { snapD = d; snap = { p: xfApply(m, x, y), kind }; }
+        if (d < snapD) { snapD = d; snap = { p: xfApply(m, x, y), kind, d }; }
       };
       if (!wantSeg) for (let j = sStart; j < sStart + sCount; j++) {
         const x = data.snapPos[j * 2];
@@ -869,7 +930,7 @@ function pick(wx, wy, tol, wantSeg = true) {
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const d = Math.hypot(x0 + t * dx - lx, y0 + t * dy - ly2) * s;
         if (wantSeg) {
-          if (d < segD) { segD = d; seg = { bi, inst: i, k, id: ids[k >> 1] }; }
+          if (d < segD) { segD = d; seg = { w, bi, inst: i, k, id: ids[k >> 1], d }; }
         } else if (d < tol) {
           near.push({ d, a: xfApply(m, x0, y0), b: xfApply(m, x1, y1) });
           if (near.length >= 4 * MAX_NEAR) keepClosest(near);
@@ -883,15 +944,16 @@ function pick(wx, wy, tol, wantSeg = true) {
     for (let j = i + 1; j < near.length; j++) {
       const c = crossing(s, near[j]);
       const d = c && Math.hypot(c[0] - wx, c[1] - wy) * SNAP_WEIGHT[CROSS];
-      if (c && d < snapD) { snapD = d; snap = { p: c, kind: CROSS }; }
+      if (c && d < snapD) { snapD = d; snap = { p: c, kind: CROSS, d }; }
     }
   });
   return { seg, snap };
 }
 
 // All segments of entity `id` in batch `bi`, instance `inst`, in world coordinates.
-function entitySegments(bi, inst, id) {
-  const [vStart, vCount] = meta.blocks[bi], p = data.pos, ids = data.ids, m = instXf(inst), out = [];
+function entitySegments(part, bi, inst, id) {
+  const { meta, data } = part;
+  const [vStart, vCount] = meta.blocks[bi], p = data.pos, ids = data.ids, m = instXf(part, inst), out = [];
   for (let k = vStart; k < vStart + vCount; k += 2) {
     if (ids[k >> 1] !== id) continue;
     out.push([xfApply(m, p[k * 2], p[k * 2 + 1]), xfApply(m, p[k * 2 + 2], p[k * 2 + 3])]);
@@ -901,9 +963,10 @@ function entitySegments(bi, inst, id) {
 
 // ---------- UI state ----------
 let tool = "info";
-let selection = null;              // { segs, box, layer }
-const measures = [];               // [{ a, b }]
-const areas = [];                  // [{ pts }]
+let selection = null;              // { w (window), segs, box } on the page
+let measures = [];                 // [{ a, b }] on the page
+let areas = [];                    // [{ pts }] on the page
+let warnings = [];                 // measurement labels with a warning: { x, y, w, h (px), text }
 let pending = null;                // measure: { a } · area: { pts }
 let hover = null;                  // { p (world), snap } live cursor point for tools
 let search = { matches: [], index: -1 };
@@ -926,12 +989,26 @@ function setTool(t) {
 
 const fmt = (v, d = 3) => Number.isFinite(v) ? v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
 // With the unit of the drawing, when the file declares one.
-const fmtLen = (v) => fmt(v) + (meta.unit && ` ${meta.unit}`);
-const fmtArea = (v) => fmtLen(v) + (meta.unit && "²");
-const absP = (p) => [p[0] + meta.origin[0], p[1] + meta.origin[1]];
+const fmtLen = (v, unit) => fmt(v) + (unit && ` ${unit}`);
+const fmtArea = (v, unit) => fmtLen(v, unit) + (unit && "²");
+const absP = (p, { origin } = partOf(null).meta) => [p[0] + origin[0], p[1] + origin[1]];
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const polyArea = (pts) => Math.abs(pts.reduce((a, p, i) => { const q = pts[(i + 1) % pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
 const polyLen = (pts, closed) => pts.reduce((a, p, i) => i === 0 && !closed ? a : a + Math.hypot(p[0] - pts[(i - 1 + pts.length) % pts.length][0], p[1] - pts[(i - 1 + pts.length) % pts.length][1]), 0);
+
+const ACROSS_VIEWS = "The points are in different viewports, which can have different scales. This is the real distance in the model: the line on the sheet does not match it.";
+const MIXED = "Some points are outside the viewports: this is the distance on the paper, not the real one.";
+// The points to measure, their unit and a warning when the number can mislead: on the model when all of
+// them are inside windows, else on the paper (same as measured_points in src/sheet.rs).
+function measured(pts) {
+  if (page === 0) return { pts, unit: meta.unit, warning: "" };
+  const ws = pts.map(windowAt);
+  if (!ws.every(Boolean)) return { pts, unit: "", warning: ws.some(Boolean) ? MIXED : "" };
+  const b = pageBox(), tol = 1e-5 * Math.hypot(b[2] - b[0], b[3] - b[1]);
+  const model = pts.map((p, i) => fromPage(ws[i], p));
+  const aligned = model.every((q, i) => { const r = toPage(ws[0], q); return Math.hypot(r[0] - pts[i][0], r[1] - pts[i][1]) <= tol; });
+  return { pts: model, unit: meta.unit, warning: aligned ? "" : ACROSS_VIEWS };
+}
 
 // ---------- overlay ----------
 function drawOverlay() {
@@ -942,19 +1019,33 @@ function drawOverlay() {
   const ink = light ? "#1a1f24" : "#e8ebef", plate = light ? "rgba(255,255,255,0.92)" : "rgba(17,20,24,0.9)";
   octx.lineCap = "round"; octx.lineJoin = "round";
   const path = (pts, close) => { octx.beginPath(); pts.forEach((c, j) => { const s = toScreen(c[0], c[1]); j ? octx.lineTo(s[0], s[1]) : octx.moveTo(s[0], s[1]); }); if (close) octx.closePath(); };
-  const label = (text, sx, sy) => {
+  warnings = [];
+  const label = (text, sx, sy, warning) => {
     octx.font = `${settings.labelSize * r}px system-ui, sans-serif`;
-    const tw = octx.measureText(text).width;
+    const mark = warning ? "⚠ " : "", mw = octx.measureText(mark).width, tw = mw + octx.measureText(text).width;
     octx.fillStyle = plate;
     octx.fillRect(sx - tw / 2 - 6 * k, sy - 12 * k, tw + 12 * k, 18 * k);
     if (settings.outline) { octx.strokeStyle = settings.outlineColor || sel; octx.lineWidth = 1.5 * r; octx.strokeRect(sx - tw / 2 - 6 * k, sy - 12 * k, tw + 12 * k, 18 * k); }
-    octx.fillStyle = ink; octx.textAlign = "center"; octx.fillText(text, sx, sy + 2 * k);
+    octx.textAlign = "left";
+    octx.fillStyle = "#e09010"; octx.fillText(mark, sx - tw / 2, sy + 2 * k);
+    octx.fillStyle = ink; octx.fillText(text, sx - tw / 2 + mw, sy + 2 * k);
+    if (warning) warnings.push({ x: sx - tw / 2 - 6 * k, y: sy - 12 * k, w: tw + 12 * k, h: 18 * k, text: warning });
   };
   const dot = (p) => { const s = toScreen(p[0], p[1]); octx.fillStyle = sel; octx.beginPath(); octx.arc(s[0], s[1], 3.5 * r, 0, Math.PI * 2); octx.fill(); };
 
+  // sheet: darker around the paper, thin frames around the windows
+  const rect = ([x0, y0, x1, y1]) => { const a = toScreen(x0, y1), b = toScreen(x1, y0); octx.rect(a[0], a[1], b[0] - a[0], b[1] - a[1]); };
+  octx.strokeStyle = light ? "#5d6874" : "#8b95a1"; octx.lineWidth = r;
+  const { paper } = pages[page];
+  if (paper) {
+    octx.fillStyle = light ? "rgba(0,0,0,0.14)" : "rgba(0,0,0,0.43)";
+    octx.beginPath(); octx.rect(0, 0, ov.width, ov.height); rect(paper); octx.fill("evenodd");
+    octx.beginPath(); rect(paper); octx.stroke();
+  }
+  octx.beginPath(); windows().forEach((w) => rect(w.rect)); octx.stroke();
   // search matches
   search.matches.forEach((b, i) => {
-    if (!textVisible(b)) return;
+    if (!textVisible(b, b.w)) return;
     const cur = i === search.index;
     octx.strokeStyle = cur ? "#ffd54a" : "rgba(255, 213, 74, 0.5)";
     octx.lineWidth = (cur ? 2.5 : 1.2) * r;
@@ -962,11 +1053,14 @@ function drawOverlay() {
   });
   // selection
   if (selection) {
+    octx.save();
+    if (selection.w) { octx.beginPath(); rect(selection.w.rect); octx.clip(); }   // the part cut away by the frame stays hidden
     octx.strokeStyle = sel; octx.lineWidth = 3 * r;
     octx.beginPath();
     for (const [a, b] of selection.segs) { const s = toScreen(a[0], a[1]), t = toScreen(b[0], b[1]); octx.moveTo(s[0], s[1]); octx.lineTo(t[0], t[1]); }
     octx.stroke();
     if (selection.box) { path(selection.box, true); octx.stroke(); }
+    octx.restore();
   }
   // areas
   const drawArea = (pts, done) => {
@@ -978,7 +1072,8 @@ function drawOverlay() {
     if (pts.length > 2) {
       const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
       const s = toScreen(cx, cy);
-      label(`A ${fmtArea(polyArea(pts))}   P ${fmtLen(polyLen(pts, true))}`, s[0], s[1]);
+      const m = measured(pts);
+      label(`A ${fmtArea(polyArea(m.pts), m.unit)}   P ${fmtLen(polyLen(m.pts, true), m.unit)}`, s[0], s[1], m.warning);
     }
   };
   for (const a of areas) drawArea(a.pts, true);
@@ -990,9 +1085,10 @@ function drawOverlay() {
     octx.setLineDash(done ? [] : [6 * r, 4 * r]);
     octx.beginPath(); octx.moveTo(sa[0], sa[1]); octx.lineTo(sb[0], sb[1]); octx.stroke(); octx.setLineDash([]);
     dot(a); dot(b);
-    const dx = b[0] - a[0], dy = b[1] - a[1];
-    label(`${fmtLen(Math.hypot(dx, dy))}   ΔX ${fmtLen(dx)}   ΔY ${fmtLen(dy)}   ${fmt(Math.atan2(dy, dx) * 180 / Math.PI, 2)}°`,
-      (sa[0] + sb[0]) / 2, (sa[1] + sb[1]) / 2 - 14 * k);
+    const { pts: [p, q], unit, warning } = measured([a, b]);
+    const dx = q[0] - p[0], dy = q[1] - p[1];
+    label(`${fmtLen(Math.hypot(dx, dy), unit)}   ΔX ${fmtLen(dx, unit)}   ΔY ${fmtLen(dy, unit)}   ${fmt(Math.atan2(dy, dx) * 180 / Math.PI, 2)}°`,
+      (sa[0] + sb[0]) / 2, (sa[1] + sb[1]) / 2 - 14 * k, warning);
   };
   for (const m of measures) drawMeasure(m.a, m.b, true);
   if (tool === "measure" && pending) { if (hover) drawMeasure(pending.a, hover.p, false); else dot(pending.a); }
@@ -1034,22 +1130,23 @@ function updateStatus() {
 // ---------- properties panel ----------
 function renderMeasureList() {
   const items = [
-    ...measures.map((m, i) => [`Distance ${fmtLen(Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]))}`, () => measures.splice(i, 1)]),
-    ...areas.map((a, i) => [`Area ${fmtArea(polyArea(a.pts))} · perimeter ${fmtLen(polyLen(a.pts, true))}`, () => areas.splice(i, 1)]),
+    ...measures.map((s, i) => { const m = measured([s.a, s.b]); return [`Distance ${fmtLen(polyLen(m.pts, false), m.unit)}`, m.warning, () => measures.splice(i, 1)]; }),
+    ...areas.map((a, i) => { const m = measured(a.pts); return [`Area ${fmtArea(polyArea(m.pts), m.unit)} · perimeter ${fmtLen(polyLen(m.pts, true), m.unit)}`, m.warning, () => areas.splice(i, 1)]; }),
   ];
   const box = $("measures");
   if (!items.length) { box.innerHTML = ""; return; }
-  box.innerHTML = `<h3>Measurements</h3><ul class="list">${items.map(([t], i) => `<li><span>${esc(t)}</span><button class="btn mini" data-del="${i}" aria-label="Delete measurement">✕</button></li>`).join("")}</ul>`;
-  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { items[+b.dataset.del][1](); renderMeasureList(); drawOverlay(); }));
+  box.innerHTML = `<h3>Measurements</h3><ul class="list">${items.map(([t, warning], i) => `<li>${warning && `<b class="warn" role="img" title="${esc(warning)}" aria-label="${esc(warning)}">⚠</b>`}<span>${esc(t)}</span><button class="btn mini" data-del="${i}" aria-label="Delete measurement">✕</button></li>`).join("")}</ul>`;
+  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { items[+b.dataset.del][2](); renderMeasureList(); drawOverlay(); }));
 }
 
 async function showInfo(hit) {
   const panel = $("props");
   openPanel("props");
-  const { bi, inst, id } = hit;
-  const m = instXf(inst), c = meta.centers[bi];
+  const { w, bi, inst, id } = hit, part = partOf(w), mine = selection;
+  const unit = w || page === 0 ? meta.unit : "";   // the paper has no declared unit
+  const m = instXf(part, inst), c = part.meta.centers[bi];
   const s = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), rotDeg = Math.atan2(m[1], m[0]) * 180 / Math.PI;
-  const worldPt = (p) => absP(xfApply(m, p[0] - c[0], p[1] - c[1]));
+  const worldPt = (p) => absP(xfApply(m, p[0] - c[0], p[1] - c[1]), part.meta);
   panel.innerHTML = `<p class="muted">Loading…</p>`;
   let info;
   try {
@@ -1057,29 +1154,30 @@ async function showInfo(hit) {
     if (!r.ok) throw new Error(r.status);
     info = await r.json();
   } catch (e) {
+    if (selection !== mine) return;
     panel.innerHTML = `<h2>Element #${id.toString(16).toUpperCase()}</h2><p class="muted">Data not available (${esc(e.message)}).</p>`;
     return;
   }
+  if (selection !== mine) return;   // something else was clicked meanwhile
   const rows = info.values.map(([name, kind, v]) => {
     let txt;
     if (kind === "pt") { const p = worldPt(v); txt = `${fmt(p[0])}<br>${fmt(p[1])}`; }
-    else if (kind === "len") txt = fmtLen(v * s);
-    else if (kind === "area") txt = fmtArea(v * s * s);
+    else if (kind === "len") txt = fmtLen(v * s, unit);
+    else if (kind === "area") txt = fmtArea(v * s * s, unit);
     else if (kind === "ang") txt = fmt(((v + rotDeg) % 360 + 360) % 360, 2) + "°";
     else if (kind === "num") txt = fmt(v, Number.isInteger(v) ? 0 : 3);
     else txt = esc(v).replace(/\n/g, "<br>");
     return `<tr><td>${esc(name)}</td><td>${txt}</td></tr>`;
   });
-  const drawn = selection && selection.segs.length ? selection.segs.reduce((a, [p, q]) => a + Math.hypot(q[0] - p[0], q[1] - p[1]), 0) : null;
   const li = layers.findIndex((l) => l.name === info.layer);
   panel.innerHTML = `<h2>${esc(info.type)}</h2><table class="kv">
     <tr><td>Layer</td><td>${esc(info.layer)}</td></tr>
     <tr><td>Color</td><td>${esc(info.color)}</td></tr>
     <tr><td>Handle</td><td>${esc(info.handle)}</td></tr>
     ${rows.join("")}
-    ${drawn !== null ? `<tr><td>Drawn length</td><td>${fmtLen(drawn)}</td></tr>` : ""}
+    ${hit.length ? `<tr><td>Drawn length</td><td>${fmtLen(hit.length, unit)}</td></tr>` : ""}
   </table>
-  ${Math.abs(s - 1) > 1e-9 || meta.blocks[bi][5] > 1 ? `<p class="muted">Element inside a block: values converted to drawing coordinates (scale ${fmt(s, 4)}).</p>` : ""}
+  ${Math.abs(s - 1) > 1e-9 || part.meta.blocks[bi][5] > 1 ? `<p class="muted">Element inside a block: values converted to drawing coordinates (scale ${fmt(s, 4)}).</p>` : ""}
   ${li >= 0 ? `<div class="row" style="margin-top:8px"><button class="btn outline" id="pHide">Hide layer</button><button class="btn outline" id="pIso">Show only this layer</button></div>` : ""}`;
   if (li >= 0) {
     $("pHide").addEventListener("click", () => { layers[li].on = false; layersChanged(); clearSelection(); });
@@ -1096,7 +1194,7 @@ function clearSelection() {
 function toolPoint(wx, wy, ortho) {
   let p = [wx, wy];
   if (settings.snap) {
-    const { snap } = pick(wx, wy, PICK_PX * dpr() / view.ppu, false);
+    const { snap } = pickPage(wx, wy, PICK_PX * dpr() / view.ppu, false);
     if (snap) return { p: snap.p, snap };
   }
   const prev = tool === "measure" ? pending?.a : pending?.pts[pending.pts.length - 1];
@@ -1105,18 +1203,21 @@ function toolPoint(wx, wy, ortho) {
 }
 
 function clickInfo(wx, wy) {
-  const tb = textBoxes.find((b) => textVisible(b) && pointInQuad(b.corners, wx, wy));
-  if (tb) {
-    selection = { segs: [], box: tb.corners };
+  for (const w of new Set([null, windowAt([wx, wy])])) {
+    const q = fromPage(w, [wx, wy]);
+    const tb = partOf(w).textBoxes.find((b) => textVisible(b, w) && pointInQuad(b.corners, ...q));
+    if (!tb) continue;
+    selection = { w, segs: [], box: tb.corners.map((c) => toPage(w, c)) };
     drawOverlay();
-    showInfo({ bi: tb.text.b, inst: tb.inst, id: tb.id });
+    showInfo({ w, bi: tb.text.b, inst: tb.inst, id: tb.id });
     return;
   }
-  const { seg } = pick(wx, wy, PICK_PX * dpr() / view.ppu);
+  const { seg } = pickPage(wx, wy, PICK_PX * dpr() / view.ppu);
   if (!seg || !seg.id) { clearSelection(); return; }
-  selection = { segs: entitySegments(seg.bi, seg.inst, seg.id), box: null };
+  const segs = entitySegments(partOf(seg.w), seg.bi, seg.inst, seg.id);
+  selection = { w: seg.w, segs: segs.map((s) => s.map((p) => toPage(seg.w, p))), box: null };
   drawOverlay();
-  showInfo(seg);
+  showInfo({ ...seg, length: segs.reduce((a, s) => a + polyLen(s, false), 0) });
 }
 
 function clickTool(wx, wy, shift) {
@@ -1147,7 +1248,14 @@ function clearMeasures() {
 // ---------- search ----------
 function runSearch() {
   const q = $("q").value.trim().toLocaleLowerCase("en-US");
-  search = { matches: q ? textBoxes.filter((b) => textVisible(b) && b.text.s.toLocaleLowerCase("en-US").includes(q)) : [], index: -1 };
+  search = { matches: [], index: -1 };
+  if (q) for (const w of [null, ...windows().filter((w) => w.toPage)]) {
+    for (const b of partOf(w).textBoxes) {
+      if (!textVisible(b, w) || !b.text.s.toLocaleLowerCase("en-US").includes(q)) continue;
+      const c = b.corners.map((p) => toPage(w, p));
+      if (!w || inWindow(w, [(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2])) search.matches.push({ w, lay: b.lay, corners: c });
+    }
+  }
   $("qn").textContent = q ? `${search.matches.length} results` : "";
   drawOverlay();
 }
@@ -1196,7 +1304,7 @@ function renderLayers() {
   $("lCount").textContent = `${layers.filter((l) => l.on).length} / ${layers.length} visible`;
 }
 function layersChanged() {
-  uploadLayers();
+  saveLayers();
   renderLayers();
   if ($("q").value) runSearch();
   redraw();
@@ -1245,9 +1353,10 @@ function exportPng() {
 }
 
 // ---------- load ----------
-async function load() {
+// The scene of a page, from the server to the GPU.
+async function loadPart(i) {
   const t0 = performance.now();
-  const get = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(u + " " + r.status); return r; });
+  const get = (u) => fetch(`page/${i}/${u}`).then((r) => { if (!r.ok) throw new Error(u + " " + r.status); return r; });
   const bin = (u) => get(u).then((r) => r.arrayBuffer());
   const [m, pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay] = await Promise.all([
     get("meta.json").then((r) => r.json()),
@@ -1257,39 +1366,51 @@ async function load() {
     bin("curved.bin"), bin("snappos.bin"), bin("snapkinds.bin"), bin("snaplayers.bin"),
   ]);
   const t1 = performance.now();
-  meta = m;
-  data = { pos: new Float32Array(pos), ids: new Uint32Array(ids), lay: new Uint16Array(lay), inst: new Float32Array(inst),
+  const data = { pos: new Float32Array(pos), ids: new Uint32Array(ids), lay: new Uint16Array(lay), inst: new Float32Array(inst),
     instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay),
     curved: new Uint8Array(curved), snapPos: new Float32Array(spos), snapKind: new Uint8Array(skind), snapLay: new Uint16Array(slay) };
-  const byName = settings.layersByFile[meta.file] || {};
-  layers = meta.layers.map((l) => {
-    const saved = Object.hasOwn(byName, l.n) ? byName[l.n] : null;
-    return { name: l.n, base: l.c, dwgOn: l.on, on: saved ? saved.on : l.on, color: saved ? saved.color : null };
-  });
-  uploadLayers();
   const mk = (arr) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return b; };
-  sceneVao = gl.createVertexArray();
+  const bufs = {}, sceneVao = gl.createVertexArray();
   gl.bindVertexArray(sceneVao);
   bufs.pos = mk(pos); bufs.col = mk(col); bufs.lay = mk(lay);
   bufs.fillPos = mk(fpos); bufs.fillCol = mk(fcol); bufs.fillLay = mk(flay);
   bufs.inst = mk(inst); bufs.instCol = mk(icol); bufs.instLay = mk(ilay);
   for (let loc = 0; loc <= 8; loc++) gl.enableVertexAttribArray(loc);
   for (const loc of [2, 3, 4, 5, 6, 8]) gl.vertexAttribDivisor(loc, 1);
+  gl.bindVertexArray(null);
+  const t2 = performance.now();
+  const part = { meta: m, data, bufs, sceneVao };
+  buildTexts(part);
+  part.batchBox = computeBatchBoxes(part);
+  const t3 = performance.now();
+  const mb = [pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay].reduce((a, b) => a + b.byteLength, 0) / 1e6;
+  const times = `Download ${mb.toFixed(0)} MB in ${(t1 - t0).toFixed(0)} ms · GPU ${(t2 - t1).toFixed(0)} ms · texts ${(t3 - t2).toFixed(0)} ms`;
+  return { part, times };
+}
+
+async function load() {
+  const { part, times } = await loadPart(0);
+  meta = part.meta;
+  pages = meta.pages.map((name) => ({ name, part: null, windows: [], paper: null, saved: null }));
+  pages[0].part = part;
+  $("page").innerHTML = pages.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join("");
+  $("page").hidden = $("pageSep").hidden = pages.length < 2;
+  const byName = settings.layersByFile[meta.file] || {};
+  layers = meta.layers.map((l) => {
+    const saved = Object.hasOwn(byName, l.n) ? byName[l.n] : null;
+    return { name: l.n, base: l.c, dwgOn: l.on, on: saved ? saved.on : l.on, color: saved ? saved.color : null };
+  });
+  saveLayers();
   quadVao = gl.createVertexArray();
   gl.bindVertexArray(quadVao);
-  mk(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]));
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.bindVertexArray(null);
-  const t2 = performance.now();
-  buildTexts();
-  computeBatchBoxes();
-  const t3 = performance.now();
-  const mb = [pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay].reduce((a, b) => a + b.byteLength, 0) / 1e6;
   const it = (n) => n.toLocaleString("en-US");
-  $("stats").textContent = `${it(meta.segments)} segments · ${it(meta.triangles)} triangles · ${it(textBoxes.length)} texts · ${it(layers.length)} layer\n` +
-    `Download ${mb.toFixed(0)} MB in ${(t1 - t0).toFixed(0)} ms · GPU ${(t2 - t1).toFixed(0)} ms · texts ${(t3 - t2).toFixed(0)} ms`;
-  $("loading").remove();
+  $("stats").textContent = `${it(meta.segments)} segments · ${it(meta.triangles)} triangles · ${it(part.textBoxes.length)} texts · ${it(layers.length)} layer\n${times}`;
+  $("loading").hidden = true;
   renderLayers();
   renderThemes();
   applyLook();
@@ -1299,6 +1420,42 @@ async function load() {
   fit();
   renderCache();
   requestFrame();
+}
+
+let wantedPage = 0;
+async function showPage(i) {
+  const p = pages[i];
+  if (!p) return;
+  wantedPage = i;
+  $("page").value = i;
+  $("loading").hidden = Boolean(p.part);
+  if (!p.part) {
+    $("loading").textContent = `Loading ${p.name}…`;
+    try {
+      const { part } = await loadPart(i);
+      Object.assign(p, { part, windows: part.meta.windows, paper: part.meta.paper });
+      if (wantedPage !== i) return;   // another page was chosen meanwhile
+    } catch (e) {
+      console.error(e);
+      if (wantedPage !== i) return;
+      showPage(page);
+      $("hint").textContent = `Cannot load ${p.name}: ${e.message}`;
+      return;
+    }
+    $("loading").hidden = true;
+  }
+  if (i === page) return;
+  pages[page].saved = { view: { ...view }, measures, areas };
+  page = i;
+  measures = p.saved?.measures || [];
+  areas = p.saved?.areas || [];
+  zoom = drag = pending = hover = zoomRect = null;
+  if (p.saved) Object.assign(view, p.saved.view); else fit();
+  if (cursorWorld) cursorWorld = toWorld(...cursorPx);
+  clearSelection();
+  renderMeasureList();
+  runSearch();
+  redraw();
 }
 
 // ---------- input ----------
@@ -1318,6 +1475,8 @@ canvas.addEventListener("pointermove", (e) => {
   cursorPx = [e.clientX * r, e.clientY * r];
   cursorWorld = toWorld(...cursorPx);
   updateStatus();
+  const [px, py] = cursorPx;
+  canvas.title = warnings.find((b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h)?.text || "";
   if (drag) {
     if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) {
       drag.moved = true;
@@ -1393,13 +1552,14 @@ function toggleHelp(show) {
 window.addEventListener("keydown", (e) => {
   const typing = e.target instanceof HTMLInputElement && (e.target.type === "search" || e.target.type === "text");
   if (!$("help").hidden) { if (e.key === "Escape") toggleHelp(false); return; }
-  if (typing) return;
+  if (typing || e.target === $("page")) return;
   const k = e.key.toLowerCase();
   if (e.key === "Escape") {
     if (pending) { pending = null; hover = null; drawOverlay(); }
     else if (zoomRect) { zoomRect = null; drawOverlay(); }
     else clearSelection();
   } else if (e.key === "Delete") clearMeasures();
+  else if (e.key === "PageUp" || e.key === "PageDown") { if (meta) showPage(wantedPage + (e.key === "PageUp" ? -1 : 1)); }
   else if (e.key === "Enter" && tool === "area") closeArea();
   else if (e.key === "Backspace" && tool === "area" && pending) { pending.pts.pop(); if (!pending.pts.length) pending = null; drawOverlay(); }
   else if (e.key === "/" || (k === "f" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); $("q").focus(); }
@@ -1418,6 +1578,7 @@ window.addEventListener("keydown", (e) => {
 for (const b of document.querySelectorAll("#top [data-tool]")) b.addEventListener("click", () => setTool(b.dataset.tool));
 $("bFit").addEventListener("click", () => { if (meta) { fit(); viewChanged(); } });
 $("bClear").addEventListener("click", clearMeasures);
+$("page").addEventListener("change", (e) => { showPage(+e.target.value); e.target.blur(); });
 $("bPanel").addEventListener("click", () => { settings.panel = !settings.panel; applyPanel(); });
 $("bPng").addEventListener("click", exportPng);
 $("bHelp").addEventListener("click", () => toggleHelp(true));
@@ -1445,7 +1606,7 @@ $("layerList").addEventListener("change", (e) => {
 });
 $("layerList").addEventListener("input", (e) => {
   const t = e.target;
-  if (t.dataset.col) { layers[+t.dataset.col].color = t.value; uploadLayers(); redraw(); }
+  if (t.dataset.col) { layers[+t.dataset.col].color = t.value; saveLayers(); redraw(); }
 });
 $("layerList").addEventListener("click", (e) => {
   const t = e.target.closest("button");
