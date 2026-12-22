@@ -893,7 +893,13 @@ fn save_png(img: &egui::ColorImage, r: Rect, ppp: f32, name: &str) {
     }
     let stem = Path::new(name).file_stem().map_or_else(|| "view".into(), |s| s.to_string_lossy().into_owned());
     if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(format!("{stem}-view.png")).save_file() {
-        let _ = std::fs::write(p, cadglance::png::encode_rgba((x1 - x0) as u32, (y1 - y0) as u32, &rgba));
+        if let Err(e) = std::fs::write(&p, cadglance::png::encode_rgba((x1 - x0) as u32, (y1 - y0) as u32, &rgba)) {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Could not save the image")
+                .set_description(format!("{}: {e}", p.display()))
+                .show();
+        }
     }
 }
 
