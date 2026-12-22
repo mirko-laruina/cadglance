@@ -38,6 +38,8 @@ pub struct Layout {
     pub viewports: Vec<u64>,
     /// Drawing limits (x0, y0, x1, y1): in paper space, the edges of the paper.
     pub limits: [f64; 4],
+    /// The paper (and the units of its layout) is in inches, not millimeters.
+    pub inches: bool,
     pub exact: bool,
 }
 
@@ -499,8 +501,8 @@ fn layout(f: &mut Frame) -> Result<Layout> {
         r.bd()?;
     }
     tv(r, s.as_deref_mut(), ver)?; // paper size
-    r.bd2()?;
-    r.bs()?;
+    r.bd2()?; // plot origin
+    let inches = r.bs()? == 0; // paper units: 0 inches, 1 millimeters
     r.bs()?;
     r.bs()?;
     r.bd2()?;
@@ -551,7 +553,7 @@ fn layout(f: &mut Frame) -> Result<Layout> {
     for _ in 0..nvp {
         viewports.push(f.href()?);
     }
-    Ok(Layout { handle: f.handle, name, tab_order, block_record, viewports, limits: [lo[0], lo[1], hi[0], hi[1]], exact })
+    Ok(Layout { handle: f.handle, name, tab_order, block_record, viewports, limits: [lo[0], lo[1], hi[0], hi[1]], inches, exact })
 }
 
 fn text_style(f: &mut Frame) -> Result<TextStyle> {

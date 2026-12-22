@@ -3,6 +3,7 @@
 use cadglance::crc::crc8;
 use cadglance::drawing::Drawing;
 use cadglance::entities::Kind;
+use cadglance::export::{Format, Layer, Options, Tab, export};
 use cadglance::geom::Scene;
 use cadglance::info::entity_details;
 use cadglance::pick::{Picker, SnapKind, apply};
@@ -507,6 +508,14 @@ fn a_frozen_insert_hides_nested_blocks() {
     };
     assert!(door(false), "a layer that is only off keeps the content of its inserts");
     assert!(!door(true));
+    // the export follows the same rule
+    let paths = |frozen: bool| {
+        let layers: Vec<_> = (0..s.layer_handles.len()).map(|l| Layer { on: l != x as usize, frozen: frozen && l == x as usize, color: None }).collect();
+        let o = Options { format: Format::Svg, layers: &layers, texts: true, fills: true };
+        let svg = export(&s, Tab::Model { scale: 1.0 }, &o).unwrap().data;
+        String::from_utf8(svg).unwrap().matches("<path").count()
+    };
+    assert!(paths(true) < paths(false));
 }
 
 #[test]
@@ -532,6 +541,49 @@ fn places_the_model_on_the_sheet() {
     assert_eq!(w.hidden, [true], "WALLS is frozen in this view");
     let [x, y] = apply(&w.to_page.unwrap(), 50.0 - model.origin[0], 20.0 - model.origin[1]);
     assert_eq!([x + page.origin[0], y + page.origin[1]].map(|v| (v * 1e6).round() / 1e6), [147.0, 96.0]);
+}
+
+/// Every offset of the cross reference table must point at its object.
+fn check_xref(pdf: &str) {
+    let start: usize = pdf.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
+    let mut lines = pdf[start..].lines();
+    assert_eq!(lines.next(), Some("xref"));
+    let count: usize = lines.next().unwrap().strip_prefix("0 ").unwrap().parse().unwrap();
+    for (i, entry) in lines.skip(1).take(count - 1).enumerate() {
+        assert_eq!(entry.len(), 19, "20 bytes with the end of line");
+        assert!(pdf[entry[..10].parse().unwrap()..].starts_with(&format!("{} 0 obj", i + 1)));
+    }
+    let stream = pdf.split_once("stream\n").unwrap().1.split_once("endstream").unwrap().0;
+    assert!(pdf.contains(&format!("/Length {} ", stream.len())));
+}
+
+#[test]
+fn exports_to_scale() {
+    let d = Drawing::load(&drawing(), 1).unwrap();
+    let model = Scene::build(&d, MODEL_SPACE);
+    let run = |tab: Tab, format| {
+        let o = Options { format, layers: &[], texts: true, fills: true };
+        export(&model, tab, &o).map(|e| String::from_utf8(e.data).unwrap())
+    };
+    // 200 x 50 mm at 1:2 with 1 mm around; the 9 mm line of the block is 4.5 mm long
+    let pdf = run(Tab::Model { scale: 2.0 }, Format::Pdf).unwrap();
+    assert!(pdf.contains("/MediaBox [0 0 289.134 76.535] "), "102 x 27 mm");
+    assert!(pdf.contains("286.299 17.008 m\n286.299 29.764 l\n"), "12.756 pt = 4.5 mm");
+    check_xref(&pdf);
+    let svg = run(Tab::Model { scale: 2.0 }, Format::Svg).unwrap();
+    assert!(svg.contains(r#"width="102mm" height="27mm" viewBox="0 0 289.134 76.535""#));
+    assert!(svg.contains("M286.299 59.528L286.299 46.772"));
+
+    let large = run(Tab::Model { scale: 0.01 }, Format::Pdf).unwrap();
+    assert!(large.contains("/UserUnit 4 "), "20 m is more than 14400 points");
+    assert!(run(Tab::Model { scale: 1e-7 }, Format::Pdf).is_err());
+    assert!(run(Tab::Model { scale: 0.0 }, Format::Svg).is_err());
+
+    let (sheet, page) = (&sheets(&d)[0], Scene::build(&d, PAPER_SPACE));
+    assert!(!sheet.inches);
+    let pdf = run(Tab::Layout { sheet, scene: &page }, Format::Pdf).unwrap();
+    assert!(pdf.contains("/MediaBox [0 0 1190.551 841.89] "), "A3 at 1:1");
+    check_xref(&pdf);
 }
 
 #[test]

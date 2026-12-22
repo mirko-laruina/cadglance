@@ -17,6 +17,7 @@ use cadglance::container::Version;
 use cadglance::desktop::{GpuScene, LayerLook, Look, Pass, Target, TextBox, View, load_font, system_font_files};
 use cadglance::drawing::Drawing;
 use cadglance::entities::P2;
+use cadglance::export::{self, Format};
 use cadglance::geom::{IDENTITY, Scene, Xf};
 use cadglance::info::{EntityInfo, InfoValue, entity_details};
 use cadglance::pick::{Hit, Picker, Snap, SnapKind, apply, entity_segments, inst_xf};
@@ -983,6 +984,10 @@ struct App {
     show_recent: Option<Pos2>,
     /// The layout menu is open: its button.
     show_pages: Option<Rect>,
+    /// Export menu, under this button.
+    show_export: Option<Rect>,
+    /// The N of the 1:N scale of the model export.
+    export_scale: f64,
     /// Page to show from the next frame.
     next_page: Option<usize>,
     adapter: String,
@@ -1126,13 +1131,13 @@ fn save_png(img: &egui::ColorImage, r: Rect, ppp: f32, name: &str) {
     let stem = Path::new(name).file_stem().map_or_else(|| "view".into(), |s| s.to_string_lossy().into_owned());
     if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(format!("{stem}-view.png")).save_file() {
         if let Err(e) = std::fs::write(&p, cadglance::png::encode_rgba((x1 - x0) as u32, (y1 - y0) as u32, &rgba)) {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("Could not save the image")
-                .set_description(format!("{}: {e}", p.display()))
-                .show();
+            alert(rfd::MessageLevel::Error, "Could not save the image", format!("{}: {e}", p.display()));
         }
     }
+}
+
+fn alert(level: rfd::MessageLevel, title: &str, text: String) {
+    rfd::MessageDialog::new().set_level(level).set_title(title).set_description(text).show();
 }
 
 impl App {
@@ -1205,6 +1210,7 @@ impl App {
         let picker = Picker::new(&l.scene);
         let layouts = sheets(&l.drawing).into_iter().map(|s| Page::new(s.name.clone(), Some(s)));
         self.show_pages = None;
+        self.show_export = None;
         self.doc = Some(Doc {
             name,
             pages: std::iter::once(Page::new("Model".into(), None)).chain(layouts).collect(),
@@ -1327,6 +1333,7 @@ impl eframe::App for App {
         self.status(ctx, &pal);
         self.recent_menu(ctx, &pal);
         self.page_menu(ctx, &pal);
+        self.export_menu(ctx, &pal);
         if self.show_help {
             self.help_window(ctx, &pal);
         }
@@ -1507,9 +1514,9 @@ impl App {
                         self.settings.panel = !self.settings.panel;
                         self.settings.save();
                     }
-                    if tool_button(ui, p, Some(Icon::Png), Some("PNG"), false, "Save the view as a PNG image").clicked() {
-                        self.capturing = true;
-                        ctx.request_repaint();
+                    let r = tool_button(ui, p, Some(Icon::Png), Some("Export  ▼"), self.show_export.is_some(), "Save as PNG, PDF or SVG");
+                    if r.clicked() {
+                        self.show_export = if self.show_export.is_some() { None } else { Some(r.rect) };
                     }
                     if tool_button(ui, p, Some(Icon::Help), None, self.show_help, "Commands and drawing info (F1, ?)").clicked() {
                         self.show_help = !self.show_help;
@@ -1517,6 +1524,75 @@ impl App {
                 });
             });
         });
+    }
+
+    fn export_menu(&mut self, ctx: &egui::Context, p: &Pal) {
+        let (Some(button), Some(d)) = (self.show_export, &self.doc) else { return };
+        let layout = d.pages[d.page].sheet.is_some();
+        let (mut png, mut vector) = (false, None);
+        let at = button.right_bottom() + vec2(4.0, 8.0);
+        let r = egui::Area::new(egui::Id::new("export")).fixed_pos(at).pivot(Align2::RIGHT_TOP).order(egui::Order::Foreground).show(ctx, |ui| {
+            p.group().inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                png = ui.button("PNG image of the view").clicked();
+                hline(ui, p);
+                ui.horizontal(|ui| {
+                    if layout {
+                        ui.label("Whole layout, 1:1 on its paper");
+                    } else {
+                        ui.label("Whole model, scale 1 :");
+                        ui.add(egui::DragValue::new(&mut self.export_scale).range(0.001..=1e9).max_decimals(3));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("PDF").clicked() {
+                        vector = Some(Format::Pdf);
+                    }
+                    if ui.button("SVG").clicked() {
+                        vector = Some(Format::Svg);
+                    }
+                });
+            });
+        });
+        let outside = ctx.input(|i| {
+            i.pointer.any_click() && !i.pointer.interact_pos().is_some_and(|q| button.contains(q) || r.response.rect.contains(q))
+        });
+        if png || vector.is_some() || outside {
+            self.show_export = None;
+            ctx.request_repaint();
+        }
+        self.capturing |= png;
+        if let Some(format) = vector {
+            self.save_vector(format);
+        }
+    }
+
+    fn save_vector(&self, format: Format) {
+        let Some(d) = &self.doc else { return };
+        let page = &d.pages[d.page];
+        let tab = match (&page.sheet, &page.part) {
+            (Some(sheet), Some(part)) => export::Tab::Layout { sheet, scene: &part.scene },
+            (Some(_), None) => return,
+            (None, _) => export::Tab::Model { scale: self.export_scale },
+        };
+        let layers: Vec<_> = d.layers.iter().map(|l| export::Layer { on: l.look.on, frozen: l.look.frozen, color: l.look.color }).collect();
+        let o = export::Options { format, layers: &layers, texts: self.settings.texts, fills: self.settings.fills };
+        let out = match export::export(&d.model.scene, tab, &o) {
+            Ok(out) => out,
+            Err(e) => return alert(rfd::MessageLevel::Error, "Could not export the drawing", e),
+        };
+        let stem = Path::new(&d.name).file_stem().map_or_else(|| "drawing".into(), |s| s.to_string_lossy().into_owned());
+        let stem = if page.sheet.is_some() { format!("{stem}-{}", page.name) } else { stem };
+        let (kind, ext) = match format {
+            Format::Pdf => ("PDF document", "pdf"),
+            Format::Svg => ("SVG drawing", "svg"),
+        };
+        let Some(path) = rfd::FileDialog::new().add_filter(kind, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else { return };
+        if let Err(e) = std::fs::write(&path, out.data) {
+            alert(rfd::MessageLevel::Error, "Could not export the drawing", format!("{}: {e}", path.display()));
+        } else if out.unprintable > 0 {
+            let text = format!("{} characters are not in the PDF font and show as \"?\". The SVG export keeps them.", out.unprintable);
+            alert(rfd::MessageLevel::Warning, "Some characters are missing", text);
+        }
     }
 
     fn recent_menu(&mut self, ctx: &egui::Context, p: &Pal) {
@@ -2562,6 +2638,8 @@ fn main() {
                 help_info: false,
                 show_recent: None,
                 show_pages: None,
+                show_export: None,
+                export_scale: 1.0,
                 next_page: None,
                 adapter,
                 samples,

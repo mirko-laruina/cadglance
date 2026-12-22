@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use cadglance::drawing::Drawing;
 use cadglance::entities::P2;
+use cadglance::export::{Exported, Format, Layer, Options, Tab, export};
 use cadglance::geom::Scene;
 use cadglance::info::entity_info;
 use cadglance::sheet::{Sheet, Window, sheets};
@@ -20,6 +21,7 @@ struct Viewer {
     drawing: Drawing,
     model: Payload,
     model_origin: P2,
+    model_block: u64,
     layer_handles: Vec<u64>,
     /// The layouts, each with its data from the first time it is asked for.
     sheets: Vec<(Sheet, OnceLock<Payload>)>,
@@ -174,6 +176,7 @@ fn main() {
     let viewer = Arc::new(Viewer {
         model: Payload::new(&scene, &extra),
         model_origin: scene.origin,
+        model_block: ms,
         layer_handles: scene.layer_handles.clone(),
         sheets,
         drawing: d,
@@ -195,6 +198,80 @@ fn main() {
             }
         });
     }
+}
+
+/// What "/export?..." asks for.
+#[derive(Debug, PartialEq)]
+struct ExportQuery {
+    page: usize,
+    format: Format,
+    scale: f64,
+    texts: bool,
+    fills: bool,
+    layers: Vec<Layer>,
+}
+
+/// "page=0&format=pdf&scale=100&texts=1&fills=1&layers=1.0.2.1ff0000": all required; one item
+/// per layer: 0 off, 1 shown, 2 frozen, then the colour of the user if any. None: not a valid request.
+fn parse_export(query: &str, layer_count: usize) -> Option<ExportQuery> {
+    let mut params = query.split('&').map(|p| p.split_once('='));
+    let mut next = |name: &str| params.next()?.filter(|p| p.0 == name).map(|p| p.1);
+    let flag = |v: &str| match v {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    let page = next("page")?.parse().ok()?;
+    let format = match next("format")? {
+        "pdf" => Format::Pdf,
+        "svg" => Format::Svg,
+        _ => return None,
+    };
+    let scale = next("scale")?.parse().ok().filter(|s: &f64| s.is_finite() && *s > 0.0)?;
+    let (texts, fills) = (flag(next("texts")?)?, flag(next("fills")?)?);
+    let list = next("layers")?;
+    let layers: Vec<_> = list
+        .split('.')
+        .filter(|_| !list.is_empty())
+        .map(|item| {
+            let (on, frozen) = match item.get(..1)? {
+                "0" => (false, false),
+                "1" => (true, false),
+                "2" => (false, true),
+                _ => return None,
+            };
+            let hex = &item[1..];
+            let color = match hex.len() {
+                0 => None,
+                6 if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+                    Some([r, g, b])
+                }
+                _ => return None,
+            };
+            Some(Layer { on, frozen, color })
+        })
+        .collect::<Option<_>>()?;
+    (params.next().is_none() && layers.len() == layer_count).then_some(ExportQuery { page, format, scale, texts, fills, layers })
+}
+
+/// The file of an export. Err: status line and message for the user.
+/// shortcut: the scenes are built again for every export; keep them if that gets slow.
+fn export_file(v: &Viewer, query: &str) -> Result<(Format, Exported), (&'static str, String)> {
+    let bad = || ("400 Bad Request", "invalid export request".to_string());
+    let q = parse_export(query, v.layer_handles.len()).ok_or_else(bad)?;
+    let sheet = match q.page.checked_sub(1) {
+        Some(i) => Some(&v.sheets.get(i).ok_or_else(bad)?.0),
+        None => None,
+    };
+    let model = Scene::build(&v.drawing, v.model_block);
+    let page = sheet.map(|s| Scene::build(&v.drawing, s.block));
+    let tab = match (sheet, &page) {
+        (Some(sheet), Some(scene)) => Tab::Layout { sheet, scene },
+        _ => Tab::Model { scale: q.scale },
+    };
+    let o = Options { format: q.format, layers: &q.layers, texts: q.texts, fills: q.fills };
+    export(&model, tab, &o).map(|e| (q.format, e)).map_err(|e| ("422 Unprocessable Content", e))
 }
 
 /// True if a Host header value names this machine, with or without a port.
@@ -230,6 +307,9 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
     }
     let target = line.split_whitespace().nth(1).unwrap_or("/");
     let info;
+    let exported;
+    // headers of a download
+    let mut extra = String::new();
     let (status, ctype, body): (&str, &str, &[u8]) = match target {
         // A DNS rebinding page reaches this server under its own host name.
         _ if !local => ("403 Forbidden", "text/plain", b"forbidden host"),
@@ -239,6 +319,20 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
             Some((ctype, body)) => ("200 OK", ctype, body),
             None => ("404 Not Found", "text/plain", b"not found"),
         },
+        t if t.starts_with("/export?") => {
+            exported = export_file(v, &t["/export?".len()..]);
+            match &exported {
+                Ok((format, e)) => {
+                    let ctype = match format {
+                        Format::Pdf => "application/pdf",
+                        Format::Svg => "image/svg+xml",
+                    };
+                    extra = format!("Content-Disposition: attachment\r\nX-Unprintable: {}\r\n", e.unprintable);
+                    ("200 OK", ctype, &e.data)
+                }
+                Err((status, message)) => (status, "text/plain; charset=utf-8", message.as_bytes()),
+            }
+        }
         t if t.starts_with("/entity?h=") => {
             info = u64::from_str_radix(&t["/entity?h=".len()..], 16)
                 .ok()
@@ -252,7 +346,7 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
     };
     write!(
         s,
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n{extra}\r\n",
         body.len()
     )?;
     s.write_all(body)?;
@@ -262,6 +356,28 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_query() {
+        let q = parse_export("page=1&format=svg&scale=50&texts=1&fills=0&layers=1.0ff8000.2", 3).unwrap();
+        assert_eq!((q.page, q.format, q.scale, q.texts, q.fills), (1, Format::Svg, 50.0, true, false));
+        let layer = |on, frozen, color| Layer { on, frozen, color };
+        assert_eq!(q.layers, [layer(true, false, None), layer(false, false, Some([255, 128, 0])), layer(false, true, None)]);
+        assert!(parse_export("page=0&format=pdf&scale=1&texts=1&fills=1&layers=", 0).is_some());
+        for bad in [
+            "page=0&format=png&scale=1&texts=1&fills=1&layers=1",
+            "page=0&format=pdf&scale=0&texts=1&fills=1&layers=1",
+            "page=0&format=pdf&scale=inf&texts=1&fills=1&layers=1",
+            "page=-1&format=pdf&scale=1&texts=1&fills=1&layers=1",
+            "page=0&format=pdf&scale=1&texts=1&fills=1&layers=1.1",
+            "page=0&format=pdf&scale=1&texts=1&fills=1&layers=1+12345",
+            "page=0&format=pdf&scale=1&texts=1&fills=1&layers=é",
+            "page=0&format=pdf&scale=1&texts=1&fills=1&layers=1&x=1",
+            "",
+        ] {
+            assert_eq!(parse_export(bad, 1), None, "{bad}");
+        }
+    }
 
     #[test]
     fn host_check() {

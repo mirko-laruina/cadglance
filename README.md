@@ -1,6 +1,6 @@
 # <img src="assets/cadglance.svg" width="40" alt=""> CadGlance
 
-CadGlance opens `.dwg` files and shows their layouts. You can pan, zoom, show and hide layers, measure distances and areas, search text and export the view to PNG.
+CadGlance opens `.dwg` files and shows their layouts. You can pan, zoom, show and hide layers, measure distances and areas, search text and export the view to PNG, or the whole tab to PDF and SVG to scale.
 
 It has two viewers with the same features: a desktop app and a web page served on your computer.
 

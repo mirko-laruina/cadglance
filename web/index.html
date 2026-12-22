@@ -45,6 +45,9 @@
   #q { flex: 1; min-width: 80px; background: transparent; border: 0; padding: 5px 6px; outline: none; }
   #qn { color: var(--muted); font-variant-numeric: tabular-nums; padding: 0 4px; white-space: nowrap; }
   .spacer { flex: 1; }
+  #exportMenu { position: fixed; right: 12px; top: 58px; z-index: 1; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; }
+  #exportMenu[hidden] { display: none; }
+  #xScale { width: 9ch; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 
   #side { position: fixed; right: 12px; top: 64px; bottom: 52px; width: 330px; display: flex; flex-direction: column;
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
@@ -149,9 +152,16 @@
     <select class="btn" id="page" title="Model and layouts (Page Up, Page Down)" aria-label="Model and layouts" hidden></select>
     <span class="sep" id="pageSep" hidden></span>
     <button class="btn" id="bPanel" aria-pressed="true" title="Side panel (L)"><svg><use href="#i-panel"/></svg><span class="label">Panel</span></button>
-    <button class="btn" id="bPng" title="Save the view as a PNG image"><svg><use href="#i-png"/></svg><span class="label">PNG</span></button>
+    <button class="btn" id="bExport" title="Save as PNG, PDF or SVG" aria-haspopup="true" aria-expanded="false"><svg><use href="#i-png"/></svg><span class="label">Export ▼</span></button>
     <button class="btn" id="bHelp" title="Commands and shortcuts (?)" aria-label="Help"><svg><use href="#i-help"/></svg></button>
   </div>
+</div>
+
+<div id="exportMenu" class="group" role="group" aria-label="Export" hidden>
+  <button class="btn outline" id="bPng">PNG image of the view</button>
+  <label id="xModel">Whole model, scale 1 : <input id="xScale" type="number" min="0.001" step="any" value="1"></label>
+  <span id="xLayout" hidden>Whole layout, 1:1 on its paper</span>
+  <div class="row"><button class="btn outline" id="bPdf">PDF</button><button class="btn outline" id="bSvg">SVG</button></div>
 </div>
 
 <aside id="side" aria-label="Side panel">
@@ -1372,6 +1382,35 @@ function exportPng() {
   }, "image/png");
 }
 
+// The whole tab as PDF or SVG, made by the server with the layers as they are here.
+async function exportVector(format) {
+  if (!meta) return;
+  const state = layers.map((l) => (l.on ? "1" : l.frozen ? "2" : "0") + (l.color ? l.color.slice(1) : "")).join(".");
+  const query = new URLSearchParams({ page, format, scale: Number($("xScale").value), texts: Number(settings.texts),
+    fills: Number(settings.fills), layers: state });
+  try {
+    const r = await fetch("export?" + query);
+    if (!r.ok) throw new Error(await r.text());
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    const stem = meta.file.split(/[\\/]/).pop().replace(/\.[^.]*$/, "");
+    a.download = `${stem}${page ? "-" + pages[page].name : ""}.${format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    const missing = Number(r.headers.get("X-Unprintable"));
+    if (missing) alert(`${missing} characters are not in the PDF font and show as "?". The SVG export keeps them.`);
+  } catch (e) {
+    alert(`Could not export: ${e.message}`);
+  }
+}
+
+function toggleExport(show) {
+  $("exportMenu").hidden = !show;
+  $("bExport").setAttribute("aria-expanded", String(show));
+  $("xModel").hidden = page > 0;
+  $("xLayout").hidden = page === 0;
+}
+
 // ---------- load ----------
 // The scene of a page, from the server to the GPU.
 async function loadPart(i) {
@@ -1571,8 +1610,9 @@ function toggleHelp(show) {
   if (show) $("helpClose").focus();
 }
 window.addEventListener("keydown", (e) => {
-  const typing = e.target instanceof HTMLInputElement && (e.target.type === "search" || e.target.type === "text");
+  const typing = e.target instanceof HTMLInputElement && ["search", "text", "number"].includes(e.target.type);
   if (!$("help").hidden) { if (e.key === "Escape") toggleHelp(false); return; }
+  if (!$("exportMenu").hidden && e.key === "Escape") { toggleExport(false); return; }
   if (typing || e.target === $("page")) return;
   const k = e.key.toLowerCase();
   if (e.key === "Escape") {
@@ -1601,7 +1641,11 @@ $("bFit").addEventListener("click", () => { if (meta) { fit(); viewChanged(); } 
 $("bClear").addEventListener("click", clearMeasures);
 $("page").addEventListener("change", (e) => { showPage(+e.target.value); e.target.blur(); });
 $("bPanel").addEventListener("click", () => { settings.panel = !settings.panel; applyPanel(); });
-$("bPng").addEventListener("click", exportPng);
+$("bExport").addEventListener("click", () => toggleExport($("exportMenu").hidden));
+window.addEventListener("pointerdown", (e) => { if (!e.target.closest("#exportMenu, #bExport")) toggleExport(false); }, true);
+for (const [id, run] of [["bPng", exportPng], ["bPdf", () => exportVector("pdf")], ["bSvg", () => exportVector("svg")]]) {
+  $(id).addEventListener("click", () => { toggleExport(false); run(); });
+}
 $("bHelp").addEventListener("click", () => toggleHelp(true));
 $("helpClose").addEventListener("click", () => toggleHelp(false));
 $("help").addEventListener("click", (e) => { if (e.target === $("help")) toggleHelp(false); });

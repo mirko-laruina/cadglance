@@ -16,6 +16,8 @@ pub struct Sheet {
     pub block: u64,
     /// Edges of the paper (x0, y0, x1, y1). None: the file has no usable size.
     pub paper: Option<[f64; 4]>,
+    /// The units of the paper are inches, not millimeters.
+    pub inches: bool,
     pub viewports: Vec<SheetView>,
 }
 
@@ -46,7 +48,7 @@ pub fn sheets(d: &Drawing) -> Vec<Sheet> {
         }
         let [x0, y0, x1, y1] = l.limits;
         let usable = l.limits.iter().all(|v| v.is_finite()) && x1 > x0 && y1 > y0;
-        out.push(Sheet { name: l.name.clone(), block: b.handle, paper: usable.then_some(l.limits), viewports });
+        out.push(Sheet { name: l.name.clone(), block: b.handle, paper: usable.then_some(l.limits), inches: l.inches, viewports });
     }
     out
 }
