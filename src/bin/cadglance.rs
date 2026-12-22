@@ -67,6 +67,20 @@ fn load(path: &Path, tx: &mpsc::Sender<LoadMsg>, ctx: &egui::Context) -> Result<
     Ok(LoadedCpu { path: path.to_path_buf(), drawing, scene, t_load, t_scene: t1.elapsed() })
 }
 
+/// Drains the loader's messages. A loader that died without `Done` (a panic) is a failed load.
+fn poll_load(rx: &mpsc::Receiver<LoadMsg>, phase: &mut &'static str, path: &Path) -> Option<Result<LoadedCpu, String>> {
+    loop {
+        match rx.try_recv() {
+            Ok(LoadMsg::Phase(p)) => *phase = p,
+            Ok(LoadMsg::Done(r)) => return Some(*r),
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Some(Err(format!("{}: the reader crashed, the file may be damaged", path.display())));
+            }
+        }
+    }
+}
+
 /// Minimal executor: wgpu's native futures resolve without a reactor.
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -1010,15 +1024,8 @@ impl eframe::App for App {
             self.finish_upload(l, &rs, ctx);
             self.loading = None;
         }
-        let mut done = None;
-        if let Some((rx, phase, _)) = &mut self.loading {
-            while let Ok(m) = rx.try_recv() {
-                match m {
-                    LoadMsg::Phase(p) => *phase = p,
-                    LoadMsg::Done(r) => done = Some(*r),
-                }
-            }
-        }
+        // overlay_busy keeps repainting while loading, so a dead loader is noticed too
+        let done = self.loading.as_mut().and_then(|(rx, phase, path)| poll_load(rx, phase, path));
         match done {
             Some(Ok(l)) => {
                 if let Some((_, phase, _)) = &mut self.loading {
