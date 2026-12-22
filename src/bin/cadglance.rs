@@ -226,7 +226,7 @@ impl Pal {
     fn group(&self) -> egui::Frame {
         egui::Frame::new()
             .fill(self.panel)
-            .stroke(Stroke::new(1.0, self.line))
+            .stroke(Stroke::new(1.0_f32, self.line))
             .corner_radius(8)
             .inner_margin(egui::Margin::same(4))
             .shadow(self.shadow())
@@ -289,7 +289,7 @@ fn apply_style(ctx: &egui::Context, p: &Pal) {
         *v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
         v.panel_fill = p.panel;
         v.window_fill = p.panel;
-        v.window_stroke = Stroke::new(1.0, p.line);
+        v.window_stroke = Stroke::new(1.0_f32, p.line);
         v.window_corner_radius = CornerRadius::same(10);
         v.menu_corner_radius = CornerRadius::same(8);
         v.window_shadow = p.shadow();
@@ -297,7 +297,7 @@ fn apply_style(ctx: &egui::Context, p: &Pal) {
         v.extreme_bg_color = p.input;
         v.faint_bg_color = p.panel2;
         v.selection.bg_fill = p.accent;
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
         v.hyperlink_color = p.accent;
         let w = &mut v.widgets;
         for (st, fill, weak, stroke) in [
@@ -309,12 +309,12 @@ fn apply_style(ctx: &egui::Context, p: &Pal) {
         ] {
             st.bg_fill = fill;
             st.weak_bg_fill = weak;
-            st.bg_stroke = Stroke::new(1.0, stroke);
-            st.fg_stroke = Stroke::new(1.3, p.fg);
+            st.bg_stroke = Stroke::new(1.0_f32, stroke);
+            st.fg_stroke = Stroke::new(1.3_f32, p.fg);
             st.corner_radius = CornerRadius::same(6);
             st.expansion = 0.0;
         }
-        w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
     });
 }
 
@@ -339,7 +339,7 @@ enum Icon {
 fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
     let s = r.width() / 24.0;
     let p = |x: f32, y: f32| pos2(r.min.x + x * s, r.min.y + y * s);
-    let st = Stroke::new(1.7, c);
+    let st = Stroke::new(1.7_f32, c);
     let line = |pts: &[(f32, f32)]| {
         painter.add(egui::Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), st));
     };
@@ -435,7 +435,7 @@ fn tool_button(ui: &mut Ui, p: &Pal, icon: Option<Icon>, label: Option<&str>, pr
 
 fn separator(ui: &mut Ui, p: &Pal) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
-    ui.painter().line_segment([pos2(r.center().x, r.min.y), pos2(r.center().x, r.max.y)], Stroke::new(1.0, p.line));
+    ui.painter().line_segment([pos2(r.center().x, r.min.y), pos2(r.center().x, r.max.y)], Stroke::new(1.0_f32, p.line));
 }
 
 fn section(ui: &mut Ui, p: &Pal, title: &str) {
@@ -1790,7 +1790,7 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 58.0), Sense::click());
                 let pressed = s.theme == t;
                 ui.painter().rect_filled(r, 6.0, p.panel2);
-                let stroke = if pressed { Stroke::new(2.0, p.accent) } else { Stroke::new(1.0, p.line) };
+                let stroke = if pressed { Stroke::new(2.0_f32, p.accent) } else { Stroke::new(1.0_f32, p.line) };
                 ui.painter().rect_stroke(r, 6.0, stroke, egui::StrokeKind::Inside);
                 let sw = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(w - 16.0, 22.0));
                 let bgc = t.bg();
@@ -1807,7 +1807,7 @@ impl App {
                         }
                     }
                 }
-                ui.painter().rect_stroke(sw, 4.0, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(sw, 4.0, Stroke::new(1.0_f32, p.line), egui::StrokeKind::Inside);
                 ui.painter().text(pos2(r.min.x + 8.0, r.max.y - 15.0), Align2::LEFT_CENTER, t.name(), FontId::proportional(13.0), p.fg);
                 if resp.clicked() {
                     s.theme = t;
@@ -2283,10 +2283,10 @@ impl App {
             } else {
                 painter.rect_filled(rect, 0.0, shade);
             }
-            painter.rect_stroke(r, 0.0, Stroke::new(1.0, p.muted), egui::StrokeKind::Outside);
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, p.muted), egui::StrokeKind::Outside);
         }
         for w in &page.windows {
-            painter.rect_stroke(on_screen(&w.rect), 0.0, Stroke::new(1.0, p.muted), egui::StrokeKind::Middle);
+            painter.rect_stroke(on_screen(&w.rect), 0.0, Stroke::new(1.0_f32, p.muted), egui::StrokeKind::Middle);
         }
 
         // ---- overlay (same drawing rules as the web viewer) ----
@@ -2299,7 +2299,7 @@ impl App {
         let k = self.settings.label_size / 12.5;
         let outline = self.settings.outline.then(|| {
             let c = self.settings.outline_color.unwrap_or(self.settings.sel);
-            Stroke::new(1.5, Color32::from_rgb(c[0], c[1], c[2]))
+            Stroke::new(1.5_f32, Color32::from_rgb(c[0], c[1], c[2]))
         });
         let hovered_warning = std::cell::Cell::new(None);
         let label = |at: Pos2, s: String, warning: Option<&'static str>| {
@@ -2326,7 +2326,7 @@ impl App {
         };
         for (k, &mi) in d.matches.iter().enumerate() {
             let cur = d.match_index == Some(k);
-            quad(&d.text_corners(mi), Stroke::new(if cur { 2.5 } else { 1.2 }, Color32::from_rgba_unmultiplied(255, 213, 74, if cur { 255 } else { 130 })));
+            quad(&d.text_corners(mi), Stroke::new(if cur { 2.5 } else { 1.2_f32 }, Color32::from_rgba_unmultiplied(255, 213, 74, if cur { 255 } else { 130 })));
         }
         if let Some(s) = &d.selection {
             let m = d.to_page(s.view);
@@ -2337,10 +2337,10 @@ impl App {
                 None => painter.clone(),
             };
             for [a, b] in &s.segs {
-                painter.line_segment([xf.to_screen(at(a)), xf.to_screen(at(b))], Stroke::new(3.0, sel));
+                painter.line_segment([xf.to_screen(at(a)), xf.to_screen(at(b))], Stroke::new(3.0_f32, sel));
             }
             if let Some(q) = &s.quad {
-                painter.add(egui::Shape::closed_line(q.iter().map(|c| xf.to_screen(at(c))).collect(), Stroke::new(2.5, sel)));
+                painter.add(egui::Shape::closed_line(q.iter().map(|c| xf.to_screen(at(c))).collect(), Stroke::new(2.5_f32, sel)));
             }
         }
         let area_shape = |pts: &[P2], done: bool| {
@@ -2354,7 +2354,7 @@ impl App {
                 fill.add_triangle(a as u32, b as u32, c as u32);
             }
             painter.add(fill);
-            let stroke = Stroke::new(2.0, sel);
+            let stroke = Stroke::new(2.0_f32, sel);
             if done {
                 painter.add(egui::Shape::closed_line(sp.clone(), stroke));
             } else {
@@ -2382,7 +2382,7 @@ impl App {
         }
         let measure_shape = |a: P2, b: P2, done: bool| {
             let (sa, sb) = (xf.to_screen(a), xf.to_screen(b));
-            let stroke = Stroke::new(2.0, sel);
+            let stroke = Stroke::new(2.0_f32, sel);
             if done {
                 painter.line_segment([sa, sb], stroke);
             } else {
@@ -2411,7 +2411,7 @@ impl App {
         if let (true, Some((q, Some(kind)))) = (measuring, d.hover) {
             let s = xf.to_screen(q);
             let k = 6.0;
-            let stroke = Stroke::new(2.0, sel);
+            let stroke = Stroke::new(2.0_f32, sel);
             match kind {
                 SnapKind::End => {
                     painter.rect_stroke(Rect::from_center_size(s, vec2(2.0 * k, 2.0 * k)), 0.0, stroke, egui::StrokeKind::Middle);
@@ -2436,7 +2436,7 @@ impl App {
             egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), id, egui::PopupAnchor::Pointer).show(|ui| ui.label(w));
         }
         if let Some((a, b)) = self.zoom_rect {
-            painter.rect(Rect::from_two_pos(a, b), 0.0, sel.gamma_multiply(0.1), Stroke::new(1.5, sel), egui::StrokeKind::Middle);
+            painter.rect(Rect::from_two_pos(a, b), 0.0, sel.gamma_multiply(0.1), Stroke::new(1.5_f32, sel), egui::StrokeKind::Middle);
         }
         if measuring || self.tool == Tool::Zoom {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -2453,14 +2453,14 @@ impl App {
         if hovering {
             let r = rect.shrink(16.0);
             painter.rect_filled(r, 12.0, p.accent.gamma_multiply(0.12));
-            painter.rect_stroke(r, 12.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, 12.0, Stroke::new(2.0_f32, p.accent), egui::StrokeKind::Inside);
             painter.text(rect.center(), Align2::CENTER_CENTER, "Drop the DWG file to open it", strong_font(18.0), p.fg);
         }
         if let Some((phase, path)) = busy {
             let r = Rect::from_center_size(rect.center(), vec2(380.0, 128.0));
             painter.add(p.shadow().as_shape(r, CornerRadius::same(10)));
             painter.rect_filled(r, 10.0, p.panel);
-            painter.rect_stroke(r, 10.0, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, 10.0, Stroke::new(1.0_f32, p.line), egui::StrokeKind::Inside);
             ui.put(Rect::from_center_size(r.center() - vec2(0.0, 26.0), vec2(30.0, 30.0)), egui::Spinner::new().size(26.0).color(p.accent));
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             painter.text(r.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, phase, strong_font(14.0), p.fg);
