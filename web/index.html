@@ -384,15 +384,25 @@ const view = { cx: 0, cy: 0, ppu: 1 };   // center (world, relative to origin), 
 let cache = null, lastSharpMs = 0, sharpTimer = 0, framePending = false, zoom = null;
 
 // ---------- view ----------
-function fitBox(x0, y0, x1, y1, margin = 0.95) {
+function fitBox(x0, y0, x1, y1) {
   view.cx = (x0 + x1) / 2;
   view.cy = (y0 + y1) / 2;
-  view.ppu = margin * Math.min(canvas.width / Math.max(x1 - x0, 1e-9), canvas.height / Math.max(y1 - y0, 1e-9));
+  view.ppu = Math.min(canvas.width / Math.max(x1 - x0, 1e-9), canvas.height / Math.max(y1 - y0, 1e-9));
   zoom = null;
 }
 const pageBox = () => pages[page].paper || windows().reduce((b, { rect: r }) =>
   [Math.min(b[0], r[0]), Math.min(b[1], r[1]), Math.max(b[2], r[2]), Math.max(b[3], r[3])], partOf(null).meta.bbox);
-const fit = () => fitBox(...pageBox());
+function fit() {
+  const [x0, y0, x1, y1] = pageBox(), side = $("side");
+  // the side panel covers the right of the canvas, or its bottom in a narrow window
+  const r = side.getBoundingClientRect(), below = r.left <= 12, w = canvas.clientWidth, h = canvas.clientHeight;
+  const fx = side.hidden || below ? 1 : Math.max(r.left / w, 0.5), fy = !side.hidden && below ? Math.max(r.top / h, 0.3) : 1;
+  const W = Math.max(x1 - x0, 1e-9), H = Math.max(y1 - y0, 1e-9);
+  view.ppu = 0.95 * Math.min(canvas.width * fx / W, canvas.height * fy / H);
+  view.cx = (x0 + x1) / 2 + canvas.width * (1 - fx) / 2 / view.ppu;
+  view.cy = (y0 + y1) / 2 - canvas.height * (1 - fy) / 2 / view.ppu;
+  zoom = null;
+}
 function resize() {
   for (const c of [canvas, ov]) {
     c.width = Math.round(c.clientWidth * dpr());
@@ -1513,7 +1523,7 @@ canvas.addEventListener("pointerup", (e) => {
     zoomRect = null;
     if (x1 - x0 > 8 && y1 - y0 > 8) {
       const a = toWorld(x0, y1), b = toWorld(x1, y0);
-      fitBox(a[0], a[1], b[0], b[1], 1);
+      fitBox(a[0], a[1], b[0], b[1]);
       viewChanged();
     } else drawOverlay();
     return;

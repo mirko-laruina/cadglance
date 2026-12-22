@@ -2107,7 +2107,10 @@ impl App {
             d.cache = None;
         }
         if d.need_fit {
-            d.view = fit_view(d.bbox(), pw, ph);
+            // the side panel covers the right of the canvas
+            let free = if self.settings.panel { (pw - (SIDE_W + 12.0) as f64 * ppp).max(pw / 2.0) } else { pw };
+            d.view = fit_view(d.bbox(), free, ph);
+            d.view.cx += (pw - free) / 2.0 / d.view.ppu;
             d.need_fit = false;
             d.last_change = Instant::now();
         }
