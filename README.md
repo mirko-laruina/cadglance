@@ -1,8 +1,14 @@
-# CadGlance
+# <img src="assets/cadglance.svg" width="40" alt=""> CadGlance
 
 CadGlance opens `.dwg` files and shows their layouts. You can pan, zoom, show and hide layers, measure distances and areas, search text and export the view to PNG.
 
 It has two viewers with the same features: a desktop app and a web page served on your computer.
+
+![Desktop app: a floor plan in the model](assets/screenshots/desktop-model.png)
+
+![Web viewer: a distance and an area measured on the plan, beside the list of layers](assets/screenshots/web-measure.png)
+
+![Web viewer, light theme: a sheet with two views of the model at different scales](assets/screenshots/web-sheet.png)
 
 ## Download
 
