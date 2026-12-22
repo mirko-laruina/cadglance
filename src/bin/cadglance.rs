@@ -949,6 +949,8 @@ impl App {
             c.request_repaint();
         });
         self.loading = Some((rx, "Reading the file", path));
+        // else the end of the old upload would clear `loading` and lose this file
+        self.upload = None;
         self.error = None;
         self.show_recent = None;
     }
