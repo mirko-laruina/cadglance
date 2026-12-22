@@ -9,6 +9,7 @@ use std::time::Instant;
 use cadglance::drawing::Drawing;
 use cadglance::geom::Scene;
 use cadglance::info::entity_info;
+use cadglance::text::json_str;
 
 const INDEX: &str = include_str!("../../web/index.html");
 
@@ -54,6 +55,8 @@ fn main() {
         std::process::exit(1);
     });
     drop(raw);
+    // Identifies the drawing in the settings the viewer keeps per file.
+    let file = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
     let t_load = t0.elapsed();
     let Some(ms) = d.blocks.values().find(|b| b.name.eq_ignore_ascii_case("*Model_Space")).map(|b| b.handle) else {
         eprintln!("{path}: no *Model_Space block");
@@ -73,7 +76,8 @@ fn main() {
         scene.triangles_drawn
     );
     let payload = Arc::new(Payload {
-        meta: scene.meta_json().into_bytes(),
+        // meta_json() is an object: put "file" in front of its first field.
+        meta: format!("{{\"file\":{},{}", json_str(&file.to_string_lossy()), &scene.meta_json()[1..]).into_bytes(),
         positions: f32_bytes(&scene.positions),
         colors: scene.colors.clone(),
         ids: scene.ids.iter().flat_map(|x| x.to_le_bytes()).collect(),

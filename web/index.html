@@ -241,9 +241,10 @@ const THEMES = {
 };
 // outlineColor null: follows sel.
 const DEFAULTS = { theme: "dark", bg: "#111418", mono: "#e8ebef", sel: "#ffb020", labelSize: 12, outline: true, outlineColor: null, adapt: true,
-  texts: true, fills: true, snap: true, panel: true, tab: "props", layers: {} };
+  texts: true, fills: true, snap: true, panel: true, tab: "props", layersByFile: {} };   // layersByFile: { [file]: { [layer name]: { on, color } } }
 let settings = structuredClone(DEFAULTS);
 try { Object.assign(settings, JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); } catch { /* storage unavailable */ }
+delete settings.layers;   // obsolete: keyed by layer name only, shared by all drawings
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } }
 
 const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -599,7 +600,7 @@ function uploadLayers() {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  settings.layers = Object.fromEntries(layers.filter((l) => !l.on !== !l.dwgOn || l.color).map((l) => [l.name, { on: l.on, color: l.color }]));
+  if (meta) settings.layersByFile[meta.file] = Object.fromEntries(layers.filter((l) => !l.on !== !l.dwgOn || l.color).map((l) => [l.name, { on: l.on, color: l.color }]));
   save();
 }
 
@@ -1216,8 +1217,9 @@ async function load() {
   meta = m;
   data = { pos: new Float32Array(pos), ids: new Uint32Array(ids), lay: new Uint16Array(lay), inst: new Float32Array(inst),
     instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay) };
+  const byName = settings.layersByFile[meta.file] || {};
   layers = meta.layers.map((l) => {
-    const saved = settings.layers[l.n];
+    const saved = Object.hasOwn(byName, l.n) ? byName[l.n] : null;
     return { name: l.n, base: l.c, dwgOn: l.on, on: saved ? saved.on : l.on, color: saved ? saved.color : null };
   });
   uploadLayers();
@@ -1429,9 +1431,10 @@ $("cAdapt").addEventListener("change", (e) => { settings.adapt = e.target.checke
 $("eText").addEventListener("change", (e) => { settings.texts = e.target.checked; save(); if ($("q").value) runSearch(); redraw(); });
 $("eFill").addEventListener("change", (e) => { settings.fills = e.target.checked; save(); redraw(); });
 $("bReset").addEventListener("click", () => {
-  const keepPanel = settings.panel;
+  const keepPanel = settings.panel, keepLayers = settings.layersByFile;
   settings = structuredClone(DEFAULTS);
   settings.panel = keepPanel;
+  settings.layersByFile = keepLayers;   // the current file's entry is rewritten below
   settings.tab = "look";
   layers.forEach((l) => { l.on = l.dwgOn; l.color = null; });
   layersChanged();
