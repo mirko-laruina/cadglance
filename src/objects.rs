@@ -333,7 +333,9 @@ fn enc_color(r: &mut Bits) -> Result<(Color, bool)> {
         i if i >= 256 => Color::ByLayer,
         i => Color::Index(i as u8),
     };
-    if flags & 0x8000 != 0 {
+    // With 0x4000 the RGB is only in the DBCOLOR object, no BL follows (the spec does not say so;
+    // checked by hand on AC1018 to AC1032): keep the ACI index saved with it, an approximation.
+    if flags & 0xC000 == 0x8000 {
         color = Color::Rgb(r.bl()? as u32 & 0x00FF_FFFF);
     }
     if flags & 0x2000 != 0 {
@@ -397,4 +399,22 @@ fn layer_ltype(f: &mut Frame, c: &EntCommon) -> Result<u64> {
         f.href()?;
     }
     Ok(layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_book_color_has_no_rgb() {
+        // BS (code 00) with flags and index 42, then a BL (code 00).
+        let book = [0x0A, 0xB0, 0x00, 0, 0, 0, 0];
+        let mut r = Bits::new(&book);
+        assert_eq!(enc_color(&mut r).unwrap(), (Color::Index(42), true));
+        assert_eq!(r.pos, 18);
+        let rgb = [0x0A, 0xA0, 0x01, 0x23, 0x44, 0x2C, 0x20];
+        let mut r = Bits::new(&rgb);
+        assert_eq!(enc_color(&mut r).unwrap(), (Color::Rgb(0x42_3412), false));
+        assert_eq!(r.pos, 52);
+    }
 }

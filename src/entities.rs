@@ -629,7 +629,6 @@ fn dimension(r: &mut Bits, code: u16, s: Option<&mut Bits>, ver: Version) -> Res
             r.bd()?;
         }
         23 => {
-            r.rd2()?;
             r.bd3()?;
             r.bd3()?;
             r.bd3()?;
@@ -637,7 +636,6 @@ fn dimension(r: &mut Bits, code: u16, s: Option<&mut Bits>, ver: Version) -> Res
         }
         24 => {
             r.rd2()?;
-            r.bd3()?;
             r.bd3()?;
             r.bd3()?;
             r.bd3()?;
@@ -857,4 +855,21 @@ fn viewport(r: &mut Bits, s: Option<&mut Bits>, ver: Version, tail: &mut TailHan
         frozen_layers: Vec::new(),
         clip_boundary: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angular_dimension_lengths() {
+        // Every BD, BS and TV reads as code 10 (zero, 2 bits); RD and RC take their full size.
+        let data = [0xAA; 64];
+        let common = 6 + 128 + 2 + 8 + 2 + 12 + 8 + 128;
+        for (code, own) in [(23, 4 * 6), (24, 128 + 4 * 6)] {
+            let mut r = Bits::new(&data);
+            dimension(&mut r, code, None, Version::R2000).unwrap();
+            assert_eq!(r.pos, common + own, "type {code}");
+        }
+    }
 }
