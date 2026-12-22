@@ -125,18 +125,36 @@ fn main() {
     }
 }
 
+/// True if a Host header value names this machine, with or without a port.
+fn is_local_host(host: &str) -> bool {
+    let name = match host.split_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        Some(_) => return false,
+        None => host,
+    };
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+}
+
 fn serve(mut s: TcpStream, p: &Payload) -> std::io::Result<()> {
     let mut line = String::new();
     let mut r = BufReader::new(s.try_clone()?);
     r.read_line(&mut line)?;
-    // drain headers
+    // drain headers, checking Host
     let mut h = String::new();
+    let mut local = false;
     while r.read_line(&mut h)? > 2 {
+        if let Some((name, value)) = h.split_once(':')
+            && name.eq_ignore_ascii_case("host")
+        {
+            local = is_local_host(value.trim());
+        }
         h.clear();
     }
     let target = line.split_whitespace().nth(1).unwrap_or("/");
     let info;
     let (status, ctype, body): (&str, &str, &[u8]) = match target {
+        // A DNS rebinding page reaches this server under its own host name.
+        _ if !local => ("403 Forbidden", "text/plain", b"forbidden host"),
         "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", INDEX.as_bytes()),
         "/meta.json" => ("200 OK", "application/json; charset=utf-8", &p.meta),
         "/positions.bin" => ("200 OK", "application/octet-stream", &p.positions),
@@ -167,4 +185,19 @@ fn serve(mut s: TcpStream, p: &Payload) -> std::io::Result<()> {
     )?;
     s.write_all(body)?;
     s.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_check() {
+        for h in ["127.0.0.1", "127.0.0.1:8080", "localhost", "LOCALHOST:80"] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in ["evil.com", "127.0.0.1.evil.com", "localhost:8080.evil.com", "localhost:", ""] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
 }
