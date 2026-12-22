@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CadGlance
+Comment=View CAD drawings
+Exec=cadglance %f
+Icon=cadglance
+Categories=Graphics;Engineering;
+MimeType=image/vnd.dwg;
+Terminal=false

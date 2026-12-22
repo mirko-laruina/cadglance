@@ -13,6 +13,14 @@ cargo build --release                       # web viewer and cadglance-stat
 cargo build --release --features desktop    # desktop viewer
 ```
 
+On Linux, install the menu entry and the icon (Wayland shows the icon only after this step):
+
+```sh
+install -Dm755 target/release/cadglance ~/.local/bin/cadglance
+install -Dm644 assets/cadglance.desktop ~/.local/share/applications/cadglance.desktop
+install -Dm644 assets/cadglance.svg ~/.local/share/icons/hicolor/scalable/apps/cadglance.svg
+```
+
 ## Usage
 
 ```sh

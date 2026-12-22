@@ -2500,8 +2500,14 @@ fn main() {
         }),
         ..Default::default()
     };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/cadglance.png")).expect("the icon is a valid PNG");
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("CadGlance").with_drag_and_drop(true),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1400.0, 900.0])
+            .with_title("CadGlance")
+            .with_app_id("cadglance") // Wayland takes the icon from assets/cadglance.desktop, installed under this name
+            .with_icon(icon)
+            .with_drag_and_drop(true),
         wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() },
         ..Default::default()
     };

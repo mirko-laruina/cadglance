@@ -14,6 +14,7 @@ use cadglance::sheet::{Sheet, Window, sheets};
 use cadglance::text::json_str;
 
 const INDEX: &str = include_str!("../../web/index.html");
+const ICON: &str = include_str!("../../assets/cadglance.svg");
 
 struct Viewer {
     drawing: Drawing,
@@ -233,6 +234,7 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
         // A DNS rebinding page reaches this server under its own host name.
         _ if !local => ("403 Forbidden", "text/plain", b"forbidden host"),
         "/" | "/index.html" => ("200 OK", "text/html; charset=utf-8", INDEX.as_bytes()),
+        "/icon.svg" => ("200 OK", "image/svg+xml", ICON.as_bytes()),
         t if t.starts_with("/page/") => match page_file(v, &t["/page/".len()..]) {
             Some((ctype, body)) => ("200 OK", ctype, body),
             None => ("404 Not Found", "text/plain", b"not found"),
