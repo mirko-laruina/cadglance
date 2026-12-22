@@ -35,6 +35,8 @@ pub struct Layout {
     pub tab_order: i32,
     pub block_record: u64,
     pub viewports: Vec<u64>,
+    /// Drawing limits (x0, y0, x1, y1): in paper space, the edges of the paper.
+    pub limits: [f64; 4],
     pub exact: bool,
 }
 
@@ -501,8 +503,7 @@ fn layout(f: &mut Frame) -> Result<Layout> {
     let tab_order = r.bl()?;
     r.bs()?;
     r.bd3()?;
-    r.rd2()?;
-    r.rd2()?;
+    let (lo, hi) = (r.rd2()?, r.rd2()?);
     r.bd3()?;
     r.bd3()?;
     r.bd3()?;
@@ -529,7 +530,7 @@ fn layout(f: &mut Frame) -> Result<Layout> {
     for _ in 0..nvp {
         viewports.push(f.href()?);
     }
-    Ok(Layout { handle: f.handle, name, tab_order, block_record, viewports, exact })
+    Ok(Layout { handle: f.handle, name, tab_order, block_record, viewports, limits: [lo[0], lo[1], hi[0], hi[1]], exact })
 }
 
 fn text_style(f: &mut Frame) -> Result<TextStyle> {

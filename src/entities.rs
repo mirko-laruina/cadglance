@@ -112,6 +112,10 @@ pub enum Kind {
         center: P2,
         width: f64,
         height: f64,
+        /// Point and direction of the view, in the model.
+        target: P2,
+        direction: [f64; 3],
+        /// Center of the view, from the target and along the axes of the view.
         view_center: P2,
         view_height: f64,
         twist: f64,
@@ -792,6 +796,8 @@ fn viewport(r: &mut Bits, s: Option<&mut Bits>, ver: Version, tail: &mut TailHan
             center: xy(center),
             width,
             height,
+            target: [0.0; 2],
+            direction: [0.0; 3],
             view_center: [0.0; 2],
             view_height: 0.0,
             twist: 0.0,
@@ -800,8 +806,8 @@ fn viewport(r: &mut Bits, s: Option<&mut Bits>, ver: Version, tail: &mut TailHan
             clip_boundary: 0,
         });
     }
-    r.bd3()?; // target
-    r.bd3()?; // direction
+    let target = r.bd3()?;
+    let direction = r.bd3()?;
     let twist = r.bd()?;
     let view_height = r.bd()?;
     for _ in 0..4 {
@@ -842,6 +848,8 @@ fn viewport(r: &mut Bits, s: Option<&mut Bits>, ver: Version, tail: &mut TailHan
         center: xy(center),
         width,
         height,
+        target: xy(target),
+        direction,
         view_center,
         view_height,
         twist,

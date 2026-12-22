@@ -16,6 +16,7 @@ pub mod geom;
 pub mod aci;
 pub mod curves;
 pub mod hatch;
+pub mod sheet;
 pub mod text;
 pub mod info;
 #[cfg(feature = "desktop")]

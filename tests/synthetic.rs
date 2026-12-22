@@ -5,6 +5,7 @@ use cadglance::drawing::Drawing;
 use cadglance::entities::Kind;
 use cadglance::geom::Scene;
 use cadglance::pick::{Picker, SnapKind};
+use cadglance::sheet::sheets;
 
 const LAYER: u64 = 0x10;
 const MODEL_SPACE: u64 = 0x20;
@@ -13,6 +14,13 @@ const CIRCLE: u64 = 0x22;
 const INSERT: u64 = 0x23;
 const DOOR: u64 = 0x30;
 const DOOR_LINE: u64 = 0x31;
+const PAPER_SPACE: u64 = 0x40;
+const SHEET_VIEW: u64 = 0x41;
+const PLAN_VIEW: u64 = 0x42;
+const SIDE_VIEW: u64 = 0x43;
+const LAYOUT: u64 = 0x50;
+const EMPTY_SPACE: u64 = 0x51;
+const EMPTY_LAYOUT: u64 = 0x52;
 
 /// Bit writer (spec ch. 2), most significant bit first.
 #[derive(Default)]
@@ -161,6 +169,59 @@ fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
     entity(7, handle, owner, 0, d, &[(5, block)])
 }
 
+/// Viewport of 200 x 100 at (150, 100) on the paper, 1:10, turned by 90 degrees, with `LAYER` hidden.
+fn viewport(handle: u64, next: u64, direction: [f64; 3]) -> Vec<u8> {
+    let mut d = Bits::default();
+    [150.0, 100.0, 0.0, 200.0, 100.0].map(|v| d.bd(v)); // center, size
+    [50.0, 20.0, 0.0].map(|v| d.bd(v)); // target
+    direction.map(|v| d.bd(v));
+    d.bd(std::f64::consts::FRAC_PI_2); // twist
+    d.bd(1000.0); // view height
+    [50.0, 0.0, 0.0, 0.0].map(|v| d.bd(v)); // lens, clip planes, snap angle
+    [30.0, 40.0].map(|v| d.rd(v)); // view center
+    [0.0; 6].map(|v| d.rd(v)); // snap base, snap and grid spacing
+    d.bs(100); // circle zoom
+    d.bl(1); // frozen layers
+    d.bl(0x8060); // status
+    d.tv(""); // style sheet
+    d.bytes(&[0]); // render mode
+    d.raw(0, 2);
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|v| d.bd(v)); // UCS, elevation
+    d.bs(0);
+    entity(34, handle, PAPER_SPACE, next, d, &[(5, LAYER), (5, 0)])
+}
+
+/// Layout on a 420 x 297 paper, with margins of 10.
+fn layout(handle: u64, name: &str, tab: u32, block: u64) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bl(0); // reactors
+    d.tv(""); // page setup
+    d.tv(""); // printer
+    d.bs(0);
+    [10.0, 10.0, 10.0, 10.0, 297.0, 420.0].map(|v| d.bd(v)); // margins, paper size
+    d.tv("A3");
+    [0.0; 2].map(|v| d.bd(v)); // plot origin
+    [1, 1, 5].map(|v| d.bs(v)); // mm, turned by 90 degrees, plot the layout
+    [0.0; 4].map(|v| d.bd(v)); // plot window
+    d.tv(""); // plot view
+    [1.0; 2].map(|v| d.bd(v)); // plot scale
+    d.tv(""); // style sheet
+    d.bs(16);
+    [1.0, 0.0, 0.0].map(|v| d.bd(v)); // scale factor, image origin
+    d.tv(name);
+    d.bl(tab);
+    d.bs(1);
+    [0.0; 3].map(|v| d.bd(v)); // UCS origin
+    [-10.0, -10.0, 410.0, 287.0].map(|v| d.rd(v)); // limits
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|v| d.bd(v)); // insertion point, UCS axes, elevation
+    d.bs(0);
+    [0.0; 6].map(|v| d.bd(v)); // extents
+    let mut h = Bits::default();
+    // owner, dictionary, block, last viewport, two UCS
+    [(4, 0), (3, 0), (4, block), (4, 0), (5, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    object(82, handle, d, h)
+}
+
 /// Header variables of the 2000 format up to INSUNITS (spec ch. 9), as type and count. Only INSUNITS has a meaning here.
 fn header(insunits: u16) -> Vec<u8> {
     let mut d = Bits::default();
@@ -200,6 +261,13 @@ fn drawing() -> Vec<u8> {
         (INSERT, insert(INSERT, MODEL_SPACE, DOOR, [200.0, 10.0])),
         (DOOR, block(DOOR, "DOOR", DOOR_LINE, DOOR_LINE)),
         (DOOR_LINE, line(DOOR_LINE, DOOR, 0, [0.0, 0.0], [0.0, 9.0])),
+        (PAPER_SPACE, block(PAPER_SPACE, "*Paper_Space", SHEET_VIEW, SIDE_VIEW)),
+        (SHEET_VIEW, viewport(SHEET_VIEW, PLAN_VIEW, [0.0, 0.0, 1.0])),
+        (PLAN_VIEW, viewport(PLAN_VIEW, SIDE_VIEW, [0.0, 0.0, 1.0])),
+        (SIDE_VIEW, viewport(SIDE_VIEW, 0, [1.0, 0.0, 0.0])),
+        (LAYOUT, layout(LAYOUT, "A-01", 1, PAPER_SPACE)),
+        (EMPTY_SPACE, block(EMPTY_SPACE, "*Paper_Space0", 0, 0)),
+        (EMPTY_LAYOUT, layout(EMPTY_LAYOUT, "Layout2", 2, EMPTY_SPACE)),
     ];
     let mut body = Vec::new();
     let mut map = Vec::new();
@@ -288,6 +356,24 @@ fn snaps_to_the_points_of_the_drawing() {
 }
 
 #[test]
+fn places_the_model_on_the_sheet() {
+    let d = Drawing::load(&drawing(), 1).unwrap();
+    assert!(d.layouts.iter().all(|l| l.exact));
+    let sheets = sheets(&d);
+    assert_eq!(sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A-01"], "the empty layout is left out");
+    assert_eq!(sheets[0].block, PAPER_SPACE);
+    assert_eq!(sheets[0].paper, Some([-10.0, -10.0, 410.0, 287.0]));
+    let [plan, side] = &sheets[0].viewports[..] else { panic!("the sheet itself is not a view") };
+    assert_eq!(plan.rect, [50.0, 50.0, 250.0, 150.0]);
+    assert_eq!(plan.frozen_layers, [LAYER]);
+    let m = plan.to_paper.unwrap();
+    let at = |x: f64, y: f64| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]].map(|v| (v * 1e6).round() / 1e6);
+    assert_eq!(at(50.0, 20.0), [147.0, 96.0], "the target is 30, 40 away from the center of the view");
+    assert_eq!(at(150.0, 20.0), [147.0, 106.0], "the x axis of the model goes up");
+    assert_eq!(side.to_paper, None);
+}
+
+#[test]
 fn truncated_file_is_an_error() {
     let f = drawing();
     for n in 0..f.len() {
@@ -303,6 +389,7 @@ fn damaged_file_does_not_crash() {
         bad[i] ^= 0xFF;
         if let Ok(d) = Drawing::load(&bad, 1) {
             Scene::build(&d, MODEL_SPACE);
+            sheets(&d);
         }
     }
 }
