@@ -45,7 +45,7 @@
   #q { flex: 1; min-width: 80px; background: transparent; border: 0; padding: 5px 6px; outline: none; }
   #qn { color: var(--muted); font-variant-numeric: tabular-nums; padding: 0 4px; white-space: nowrap; }
   .spacer { flex: 1; }
-  #exportMenu { position: fixed; right: 12px; top: 58px; z-index: 1; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; }
+  #exportMenu { position: fixed; z-index: 1; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; }
   #exportMenu[hidden] { display: none; }
   #xScale { width: 9ch; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 
@@ -1405,10 +1405,13 @@ async function exportVector(format) {
 }
 
 function toggleExport(show) {
-  $("exportMenu").hidden = !show;
+  const menu = $("exportMenu"), b = $("bExport").getBoundingClientRect();
+  menu.hidden = !show;
+  menu.style.top = `${b.bottom + 8}px`;
   $("bExport").setAttribute("aria-expanded", String(show));
   $("xModel").hidden = page > 0;
   $("xLayout").hidden = page === 0;
+  menu.style.left = `${Math.max(12, b.right - menu.offsetWidth)}px`;
 }
 
 // ---------- load ----------
