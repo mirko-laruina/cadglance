@@ -62,6 +62,29 @@ pub fn fill_fans(loops: &[Vec<P2>], out: &mut Vec<P2>) {
     }
 }
 
+/// The dashes from `x0` to `x1` of a pattern that starts at `origin` and repeats: lengths, negative for a gap.
+/// Stops when `f` returns false, or past `budget` dashes and gaps.
+pub fn dash_spans(dashes: &[f64], origin: f64, x0: f64, x1: f64, budget: usize, mut f: impl FnMut(f64, f64) -> bool) {
+    let period: f64 = dashes.iter().map(|d| d.abs()).sum();
+    let first = ((x0 - origin) / period).floor();
+    let repeats = ((x1 - x0) / period).min((budget / dashes.len().max(1)) as f64) as usize + 2;
+    for k in 0..repeats {
+        let mut t = origin + (first + k as f64) * period;
+        for d in dashes {
+            if t >= x1 {
+                return;
+            }
+            // dots (0) get a tiny length so they stay visible
+            let e = t + if *d == 0.0 { period * 1e-3 } else { d.abs() };
+            let (a, b) = (t.max(x0), e.min(x1));
+            if *d >= 0.0 && b > a && !f(a, b) {
+                return;
+            }
+            t += d.abs();
+        }
+    }
+}
+
 /// Pattern line segments inside the loops (even-odd). Stops at `budget` segments.
 pub fn pattern_segments(loops: &[Vec<P2>], pattern: &[PatternLine], budget: usize, out: &mut Vec<P2>) {
     let start_len = out.len();
@@ -109,25 +132,10 @@ pub fn pattern_segments(loops: &[Vec<P2>], pattern: &[PatternLine], budget: usiz
                     out.push(back(x0, v));
                     out.push(back(x1, v));
                 } else {
-                    let mut t = origin + ((x0 - origin) / period).floor() * period;
-                    'dash: while t < x1 {
-                        for d in &pl.dashes {
-                            let len = d.abs();
-                            if *d >= 0.0 {
-                                // dots (0) get a tiny length so they stay visible
-                                let e = if len == 0.0 { t + period * 1e-3 } else { t + len };
-                                let (a, b) = (t.max(x0), e.min(x1));
-                                if b > a {
-                                    out.push(back(a, v));
-                                    out.push(back(b, v));
-                                }
-                            }
-                            t += len;
-                            if t >= x1 || out.len() - start_len >= budget * 2 {
-                                break 'dash;
-                            }
-                        }
-                    }
+                    dash_spans(&pl.dashes, origin, x0, x1, budget, |a, b| {
+                        out.extend([back(a, v), back(b, v)]);
+                        out.len() - start_len < budget * 2
+                    });
                 }
                 if out.len() - start_len >= budget * 2 {
                     return;

@@ -539,8 +539,8 @@ function drawPart(w) {
     // Fills: even-odd parity in the stencil, then color where parity is odd (and reset it).
     gl.enable(gl.STENCIL_TEST);
     gl.stencilMask(1);
-    for (const [, , fStart, fCount, iStart, iCount] of meta.blocks) {
-      if (!fCount) continue;
+    for (const [, , fStart, fCount, iStart, iCount, , , wCount] of meta.blocks) {
+      if (!fCount && !wCount) continue;
       bindBatch(bufs, bufs.fillPos, bufs.fillCol, bufs.fillLay, fStart, iStart);
       gl.colorMask(false, false, false, false);
       gl.stencilFunc(gl.ALWAYS, 0, 1);
@@ -550,6 +550,9 @@ function drawPart(w) {
       gl.stencilFunc(gl.EQUAL, 1, 1);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, fCount, iCount);
+      // Wide polylines cover what is below them, without parity.
+      gl.stencilFunc(gl.ALWAYS, 0, 1);
+      gl.drawArraysInstanced(gl.TRIANGLES, fCount, wCount, iCount);
     }
     gl.disable(gl.STENCIL_TEST);
   }

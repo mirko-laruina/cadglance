@@ -8,12 +8,13 @@ use crate::container::{Container, Result, Version};
 use crate::entities::{Entity, Kind, cmc, entity_next, parse_entity};
 use crate::handles::parse_object_map;
 use crate::header::parse_unit;
-use crate::objects::{Color, Frame, cmc_color, obj_common, obj_common_handles, tv};
+use crate::objects::{Color, Frame, ObjCommon, cmc_color, obj_common, obj_common_handles, tv};
 
 pub const TYPE_BLOCK_HEADER: u16 = 49;
 pub const TYPE_LAYER: u16 = 51;
 pub const TYPE_LAYOUT: u16 = 82;
 pub const TYPE_STYLE: u16 = 53;
+pub const TYPE_LTYPE: u16 = 57;
 pub const TYPE_DIMSTYLE: u16 = 69;
 
 #[derive(Debug, Clone)]
@@ -67,6 +68,8 @@ pub struct Layer {
     pub name: String,
     pub flags: i16,
     pub color: Color,
+    /// Key of `Drawing::linetypes`.
+    pub linetype: u64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -91,6 +94,10 @@ pub struct Drawing {
     pub layers: HashMap<u64, Layer>,
     pub styles: HashMap<u64, TextStyle>,
     pub dim_styles: HashMap<u64, DimStyle>,
+    /// Dashes of each linetype: lengths, negative for a gap, 0 for a dot. Empty: continuous.
+    pub linetypes: HashMap<u64, Vec<f64>>,
+    /// LTSCALE, the scale of all linetypes.
+    pub ltscale: f64,
     pub entities: HashMap<u64, Entity>,
     /// Objects whose frame or prescription failed: (handle, type, error).
     pub errors: Vec<(u64, u16, String)>,
@@ -106,6 +113,16 @@ impl Drawing {
     // shortcut: overrides of the style on a single entity (EED "DSTYLE") are ignored, read them if sizes look wrong
     pub fn dim_size(&self, stored: f64, dimstyle: u64, of: fn(&DimStyle) -> f64) -> f64 {
         if stored > 0.0 { stored } else { self.dim_styles.get(&dimstyle).map_or(0.18, of) } // AutoCAD's default
+    }
+
+    /// Dashes of the linetype of an entity, and their scale. None: continuous.
+    // shortcut: on layer 0 inside a block it is the linetype of layer 0, not of the INSERT; dash per instance if needed
+    // shortcut: PSLTSCALE is ignored, a viewport shows the dashes of the model at its scale; dash per viewport if needed
+    pub fn dashes(&self, e: &Entity) -> Option<(&[f64], f64)> {
+        let linetype = e.linetype.or_else(|| self.layers.get(&e.layer).map(|l| l.linetype))?;
+        let dashes = self.linetypes.get(&linetype).filter(|d| !d.is_empty())?;
+        let own = if e.linetype_scale > 0.0 { e.linetype_scale } else { 1.0 };
+        Some((dashes, self.ltscale * own))
     }
 }
 
@@ -201,6 +218,7 @@ enum Parsed {
     Layer(Layer),
     Style(TextStyle),
     DimStyle(DimStyle),
+    Linetype(Vec<f64>),
     Skip,
 }
 
@@ -214,7 +232,8 @@ impl Drawing {
         let objects = c.section("AcDb:AcDbObjects", threads)?;
         let handles = c.section("AcDb:Handles", 1)?;
         let classes = parse_classes(&c.section("AcDb:Classes", 1)?, c.ver)?;
-        let unit = c.section("AcDb:Header", 1).and_then(|h| parse_unit(&h, c.ver, c.maint_version)).unwrap_or("");
+        let mut ltscale = 1.0;
+        let unit = c.section("AcDb:Header", 1).and_then(|h| parse_unit(&h, c.ver, c.maint_version, &mut ltscale)).unwrap_or("");
         let decompress = t1.elapsed();
 
         let t2 = Instant::now();
@@ -265,6 +284,8 @@ impl Drawing {
             layers: HashMap::new(),
             styles: HashMap::new(),
             dim_styles: HashMap::new(),
+            linetypes: HashMap::new(),
+            ltscale,
             entities: HashMap::with_capacity(map.len()),
             errors: Vec::new(),
             timings: Timings::default(),
@@ -284,6 +305,9 @@ impl Drawing {
                 }
                 Ok(Parsed::DimStyle(s)) => {
                     d.dim_styles.insert(h, s);
+                }
+                Ok(Parsed::Linetype(l)) => {
+                    d.linetypes.insert(h, l);
                 }
                 Ok(Parsed::Layer(l)) => {
                     d.layers.insert(h, l);
@@ -358,6 +382,7 @@ fn parse_one(f: &mut Frame, classes: &[Class]) -> Result<Parsed> {
         TYPE_LAYER => layer(f).map(Parsed::Layer),
         TYPE_STYLE => text_style(f).map(Parsed::Style),
         TYPE_DIMSTYLE => dim_style(f).map(Parsed::DimStyle),
+        TYPE_LTYPE => linetype(f).map(Parsed::Linetype),
         TYPE_LAYOUT => layout(f).map(Parsed::Layout),
         c if c >= 500 && class_name.as_deref() == Some("LAYOUT") => layout(f).map(Parsed::Layout),
         // Unsupported entity types still get their common part (layer, owner) and Kind::Other.
@@ -438,8 +463,24 @@ fn table_entry_flags(r: &mut crate::bits::Bits, ver: Version) -> Result<()> {
     Ok(())
 }
 
+/// Linetype of a layer, 0 when its handles are not readable.
+fn layer_linetype(f: &mut Frame, c: &ObjCommon) -> u64 {
+    let mut read = || {
+        obj_common_handles(f, c)?;
+        f.href()?; // xref block
+        if f.ver >= Version::R2000 {
+            f.href()?; // plot style
+        }
+        if f.ver >= Version::R2007 {
+            f.href()?; // material
+        }
+        f.href()
+    };
+    read().unwrap_or(0)
+}
+
 fn layer(f: &mut Frame) -> Result<Layer> {
-    obj_common(f)?;
+    let c = obj_common(f)?;
     let name = f.tv()?;
     let r = &mut f.main;
     table_entry_flags(r, f.ver)?;
@@ -457,7 +498,7 @@ fn layer(f: &mut Frame) -> Result<Layer> {
         if !f.data_fully_read() {
             return Err(crate::container::Error("LAYER: data stream not fully read".into()));
         }
-        return Ok(Layer { handle: f.handle, name, flags, color: cmc_color(index.abs()) });
+        return Ok(Layer { handle: f.handle, name, flags, color: cmc_color(index.abs()), linetype: layer_linetype(f, &c) });
     }
     let flags = r.bs()?; // frozen 1, off 2, frozen in new vp 4, locked 8, plot 16, lineweight 0x3E0
     if f.ver <= Version::R2000 {
@@ -465,7 +506,7 @@ fn layer(f: &mut Frame) -> Result<Layer> {
         if !f.data_fully_read() {
             return Err(crate::container::Error("LAYER: data stream not fully read".into()));
         }
-        return Ok(Layer { handle: f.handle, name, flags, color });
+        return Ok(Layer { handle: f.handle, name, flags, color, linetype: layer_linetype(f, &c) });
     }
     r.bs()?; // CMC: index
     let rgb = r.bl()? as u32; // CMC: method byte + value
@@ -484,7 +525,31 @@ fn layer(f: &mut Frame) -> Result<Layer> {
     if !f.data_fully_read() {
         return Err(crate::container::Error("LAYER: data stream not fully read".into()));
     }
-    Ok(Layer { handle: f.handle, name, flags, color })
+    Ok(Layer { handle: f.handle, name, flags, color, linetype: layer_linetype(f, &c) })
+}
+
+/// Dashes of a linetype.
+// shortcut: symbols and texts of complex linetypes are not drawn, only their dashes and gaps; read the shapes if needed
+fn linetype(f: &mut Frame) -> Result<Vec<f64>> {
+    obj_common(f)?;
+    f.tv()?; // name
+    table_entry_flags(&mut f.main, f.ver)?;
+    f.tv()?; // description
+    let r = &mut f.main;
+    r.bd()?; // pattern length
+    r.rc()?; // alignment, always A
+    let n = r.rc()?;
+    let mut dashes = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        dashes.push(r.bd()?);
+        r.bs()?; // shape
+        r.rd()?; // offset
+        r.rd()?;
+        r.bd()?; // scale
+        r.bd()?; // rotation
+        r.bs()?; // flags
+    }
+    Ok(dashes)
 }
 
 fn layout(f: &mut Frame) -> Result<Layout> {

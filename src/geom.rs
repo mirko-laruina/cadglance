@@ -12,6 +12,7 @@ use crate::entities::{Entity, Kind, P2, Text};
 use crate::hatch;
 use crate::objects::Color;
 use crate::pick::SnapKind;
+use crate::stroke::{self, Seg};
 use crate::text::{clean_text, json_str, mtext_paragraphs, tolerance_text};
 
 /// 2D affine transform: x' = a x + c y + e, y' = b x + d y + f.
@@ -31,6 +32,10 @@ const MODE_BYBLOCK: u8 = 0;
 const MODE_LAYER0: u8 = 1;
 /// Pattern segments allowed per hatch before the pattern is skipped as too dense.
 const PATTERN_BUDGET: usize = 200_000;
+/// Dashes and gaps allowed per entity before it is drawn continuous, and for a drawing where every
+/// entity gets that many: a bad LTSCALE must not fill the memory.
+const DASH_BUDGET: usize = 10_000;
+const TOTAL_DASH_BUDGET: usize = 20_000_000;
 
 fn mul(m: &Xf, n: &Xf) -> Xf {
     [
@@ -54,6 +59,8 @@ pub struct BlockDraw {
     pub vertex_count: usize,
     pub fill_start: usize,
     pub fill_count: usize,
+    /// Fill vertices after those: wide polylines, that cover what is below them without parity.
+    pub wide_count: usize,
     pub inst_start: usize,
     pub inst_count: usize,
     pub snap_start: usize,
@@ -157,6 +164,8 @@ struct Content {
     cols: Vec<[u8; 4]>,
     ids: Vec<u32>,
     curved: Vec<u8>,
+    /// Widths at the ends of each segment of the entity being added, when it is wide.
+    widths: Vec<[f64; 2]>,
     snaps: Vec<(P2, SnapKind, u16)>,
     /// Layer index of the entity being added, and per line vertex / fill vertex.
     lay: u16,
@@ -166,6 +175,8 @@ struct Content {
     fill_layers: Vec<u16>,
     fill: Vec<P2>,
     fill_cols: Vec<[u8; 4]>,
+    /// Triangles of wide polylines: point, color, layer.
+    wide: Vec<(P2, [u8; 4], u16)>,
     texts: Vec<TextItem>,
     kids: Vec<Kid>,
 }
@@ -182,6 +193,7 @@ impl Content {
         self.fill.append(&mut o.fill);
         self.fill_cols.append(&mut o.fill_cols);
         self.fill_layers.append(&mut o.fill_layers);
+        self.wide.append(&mut o.wide);
         self.texts.append(&mut o.texts);
         self.kids.append(&mut o.kids);
     }
@@ -231,10 +243,14 @@ impl Content {
         }
     }
 
-    /// Polyline with bulges: straight segments are lines, the others are arcs.
-    fn bulged(&mut self, pts: &[P2], bulges: &[f64], closed: bool, extrusion: &[f64; 3], tol: f64, c: [u8; 4]) {
+    /// Polyline with bulges: straight segments are lines, the others are arcs. `widths` are those of
+    /// each segment at its ends.
+    fn bulged(&mut self, (pts, bulges, widths): (&[P2], &[f64], &[[f64; 2]]), closed: bool, extrusion: &[f64; 3], tol: f64, c: [u8; 4]) {
         let n = pts.len();
+        let width = |i: usize| widths.get(i).copied().unwrap_or_default().map(|w| if w.is_finite() { w.max(0.0) } else { 0.0 });
+        let wide = (0..n).any(|i| width(i) != [0.0; 2]);
         for i in 0..if closed { n } else { n.saturating_sub(1) } {
+            let from = self.ids.len();
             let (a, b, bulge) = (pts[i], pts[(i + 1) % n], bulges.get(i).copied().unwrap_or(0.0));
             if let Some((center, r, start, sweep)) = bulge_arc(a, b, bulge) {
                 let p: Vec<P2> = bulged(&[a, b], &[bulge], false, tol).into_iter().map(|p| mirror_x_if(extrusion, p)).collect();
@@ -242,6 +258,53 @@ impl Content {
                 self.arc_snaps(center, r, start, sweep, extrusion);
             } else {
                 self.line(mirror_x_if(extrusion, a), mirror_x_if(extrusion, b), c);
+            }
+            if wide {
+                let ([w0, w1], steps) = (width(i), self.ids.len() - from);
+                let at = |k: usize| w0 + (w1 - w0) * k as f64 / steps as f64;
+                self.widths.extend((0..steps).map(|k| [at(k), at(k + 1)]));
+            }
+        }
+    }
+
+    /// Gives the entity added from the segment `from` on its linetype and its widths. The lines stay
+    /// along the middle of a wide polyline, for picking, for the snaps and when it is thinner than a pixel.
+    fn stroke(&mut self, from: usize, dashes: Option<(&[f64], f64)>, budget: usize) {
+        let widths = std::mem::take(&mut self.widths);
+        if from == self.ids.len() || dashes.is_none() && widths.is_empty() {
+            return;
+        }
+        let c = self.cols[from * 2];
+        let segs: Vec<Seg> = (from..self.ids.len())
+            .map(|i| Seg {
+                a: self.pts[i * 2],
+                b: self.pts[i * 2 + 1],
+                width: widths.get(i - from).copied().unwrap_or_default(),
+                curved: self.curved[i] != 0,
+            })
+            .collect();
+        self.pts.truncate(from * 2);
+        self.cols.truncate(from * 2);
+        self.ids.truncate(from);
+        self.curved.truncate(from);
+        for path in segs.chunk_by(stroke::joined) {
+            let dashed = dashes.and_then(|(pattern, scale)| stroke::dash(path, pattern, scale, budget));
+            if dashed.is_some() {
+                // the ends of the dashes are not points of the drawing, those of the entity are
+                for s in path.iter().filter(|s| !s.curved) {
+                    let mid = [(s.a[0] + s.b[0]) / 2.0, (s.a[1] + s.b[1]) / 2.0];
+                    self.snaps.extend([(s.a, SnapKind::End), (s.b, SnapKind::End), (mid, SnapKind::Mid)].map(|(p, k)| (p, k, self.lay)));
+                }
+            }
+            let gaps = dashed.is_some();
+            for piece in dashed.unwrap_or_else(|| vec![path.to_vec()]) {
+                for s in &piece {
+                    self.line(s.a, s.b, c);
+                    *self.curved.last_mut().unwrap() = (gaps || s.curved) as u8;
+                }
+                if !widths.is_empty() {
+                    self.wide.extend(stroke::wide_triangles(&piece).into_iter().flatten().map(|p| (p, c, self.lay)));
+                }
             }
         }
     }
@@ -371,6 +434,8 @@ impl Scene {
             sorted,
         };
 
+        let dash_budget = DASH_BUDGET.min(TOTAL_DASH_BUDGET / d.entities.len().max(1));
+
         // 1. Content of every block, in block coordinates.
         let mut content: HashMap<u64, Content> = HashMap::new();
         // Work items: chunks of each block's entity list, processed on all cores and merged in order.
@@ -403,7 +468,11 @@ impl Scene {
                                 }
                                 s.cur = u32::try_from(*h).unwrap_or(0);
                                 s.lay = colors.layer_idx(e.layer);
+                                let from = s.ids.len();
                                 add_entity(d, &colors, e, bh == model_space, tol, &mut s);
+                                // the lines of a pattern and of proxy graphics are what they look like already
+                                let plain = matches!(e.kind, Kind::Hatch { .. } | Kind::Proxy(_));
+                                s.stroke(from, if plain { None } else { d.dashes(e) }, dash_budget);
                                 // one layer index per line vertex and per fill vertex added by this entity
                                 let (nl, nf) = (s.pts.len() - s.layers.len(), s.fill.len() - s.fill_layers.len());
                                 s.layers.extend(std::iter::repeat_n(s.lay, nl));
@@ -479,7 +548,7 @@ impl Scene {
             let Some(s) = content.get(b) else { continue };
             let text_pts = s.texts.iter().map(|t| t.pos);
             let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-            for p in s.pts.iter().chain(s.fill.iter()).copied().chain(text_pts) {
+            for p in s.pts.iter().chain(s.fill.iter()).copied().chain(s.wide.iter().map(|w| w.0)).chain(text_pts) {
                 bb = [bb[0].min(p[0]), bb[1].min(p[1]), bb[2].max(p[0]), bb[3].max(p[1])];
             }
             if bb[0] > bb[2] {
@@ -559,11 +628,11 @@ impl Scene {
             scene.layers.extend_from_slice(&s.layers);
             scene.centers.push(center);
             let fill_start = scene.fill_positions.len() / 2;
-            for p in &s.fill {
+            for p in s.fill.iter().chain(s.wide.iter().map(|w| &w.0)) {
                 scene.fill_positions.extend([(p[0] - center[0]) as f32, (p[1] - center[1]) as f32]);
             }
-            s.fill_cols.iter().for_each(|c| scene.fill_colors.extend_from_slice(c));
-            scene.fill_layers.extend_from_slice(&s.fill_layers);
+            s.fill_cols.iter().chain(s.wide.iter().map(|w| &w.1)).for_each(|c| scene.fill_colors.extend_from_slice(c));
+            scene.fill_layers.extend(s.fill_layers.iter().copied().chain(s.wide.iter().map(|w| w.2)));
             let inst_start = scene.instances.len() / 6;
             for (x, cols, lays) in xs {
                 // fold the block center into the translation, then move to the world origin
@@ -583,12 +652,13 @@ impl Scene {
                 scene.texts.push(t);
             }
             scene.segments_drawn += (s.pts.len() / 2 * xs.len()) as u64;
-            scene.triangles_drawn += (s.fill.len() / 3 * xs.len()) as u64;
+            scene.triangles_drawn += ((s.fill.len() + s.wide.len()) / 3 * xs.len()) as u64;
             scene.blocks.push(BlockDraw {
                 vertex_start,
                 vertex_count: s.pts.len(),
                 fill_start,
                 fill_count: s.fill.len(),
+                wide_count: s.wide.len(),
                 inst_start,
                 inst_count: xs.len(),
                 snap_start,
@@ -609,8 +679,9 @@ impl Scene {
             .iter()
             .map(|b| {
                 format!(
-                    "[{},{},{},{},{},{},{},{}]",
-                    b.vertex_start, b.vertex_count, b.fill_start, b.fill_count, b.inst_start, b.inst_count, b.snap_start, b.snap_count
+                    "[{},{},{},{},{},{},{},{},{}]",
+                    b.vertex_start, b.vertex_count, b.fill_start, b.fill_count, b.inst_start, b.inst_count, b.snap_start, b.snap_count,
+                    b.wide_count
                 )
             })
             .collect();
@@ -731,18 +802,21 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                 [center[0] + major[0] * cs - major[1] * ratio * sn, center[1] + major[1] * cs + major[0] * ratio * sn]
             });
         }
-        Kind::LwPolyline { closed, pts, bulges, extrusion, .. } => {
-            s.bulged(pts, bulges, *closed, extrusion, tol, c);
+        Kind::LwPolyline { closed, pts, bulges, const_width, widths, extrusion } => {
+            let same = vec![[*const_width; 2]; if widths.is_empty() { pts.len() } else { 0 }];
+            let widths = if widths.is_empty() { &same } else { widths };
+            s.bulged((pts, bulges, widths), *closed, extrusion, tol, c);
         }
         Kind::Polyline2d { closed, vertices, extrusion } => {
-            let (mut pts, mut bul) = (Vec::new(), Vec::new());
+            let (mut pts, mut bul, mut widths) = (Vec::new(), Vec::new(), Vec::new());
             for v in vertices {
-                if let Some(Kind::Vertex2d { p, bulge }) = d.entities.get(v).map(|e| &e.kind) {
+                if let Some(Kind::Vertex2d { p, bulge, width }) = d.entities.get(v).map(|e| &e.kind) {
                     pts.push(*p);
                     bul.push(*bulge);
+                    widths.push(*width);
                 }
             }
-            s.bulged(&pts, &bul, *closed, extrusion, tol, c);
+            s.bulged((&pts, &bul, &widths), *closed, extrusion, tol, c);
         }
         Kind::Spline { degree, closed, knots, ctrl, weights, fit, tangents, knot_param } => {
             let pts = if ctrl.is_empty() {

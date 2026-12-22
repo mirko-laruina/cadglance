@@ -1,4 +1,4 @@
-//! AcDb:Header, the header variables (ODA spec ch. 9). Only INSUNITS, the unit of the drawing, is kept.
+//! AcDb:Header, the header variables (ODA spec ch. 9). Only INSUNITS, the unit of the drawing, and LTSCALE are kept.
 
 use crate::bits::Bits;
 use crate::container::{Error, Result, Version, err};
@@ -8,11 +8,9 @@ use crate::objects::tv;
 const SENTINEL: [u8; 16] =
     [0xCF, 0x7B, 0x1F, 0x23, 0xFD, 0xDE, 0x38, 0xA9, 0x5F, 0x7C, 0x68, 0xB8, 0x4E, 0x6D, 0x33, 0x5F];
 
-/// Symbol of the unit declared by the file, "" when it declares none.
-pub fn parse_unit(data: &[u8], ver: Version, maint_version: u8) -> Result<&'static str> {
-    if ver < Version::R2000 {
-        return Ok(""); // no INSUNITS
-    }
+/// Symbol of the unit declared by the file, "" when it declares none. `ltscale`, the scale of all
+/// linetypes, comes long before it and is set also when the unit is not readable.
+pub fn parse_unit(data: &[u8], ver: Version, maint_version: u8, ltscale: &mut f64) -> Result<&'static str> {
     if data.get(..16) != Some(&SENTINEL[..]) {
         return err("header: bad sentinel");
     }
@@ -27,18 +25,32 @@ pub fn parse_unit(data: &[u8], ver: Version, maint_version: u8) -> Result<&'stat
     if ver >= Version::R2013 {
         r.bll()?; // REQUIREDVERSIONS
     }
-    use Version::{R2004, R2007, R2010};
+    use Version::{R2000, R2004, R2007, R2010};
     let from = |v: Version, fields: &'static str| if ver >= v { fields } else { "" };
     let r2000 = |fields: &'static str| if ver < R2004 { fields } else { "" };
     let space = "d9 R4 d10 h2 s h d18"; // INSBASE to UCSORGBACK, for paper space and then for model space
+    let old = ver < R2000;
     for fields in [
         "d4 t4 l2",
+        if old { "s" } else { "" },
         r2000("h"),
-        "b9", // DIMASO
+        if old { "b15" } else { "b9" }, // DIMASO; R13-R14 have 6 more flags up to PELLIPSE
         from(R2004, "b"),
-        "b11 s8", // USRTIMER, PROXYGRAPHICS
+        if old { "b11 s12" } else { "b11 s8" }, // USRTIMER, PROXYGRAPHICS
         from(R2004, "l3"),
-        "s19 d21 t l4", // USERI1, LTSCALE, MENUNAME, TDCREATE
+        "s19", // USERI1
+    ] {
+        skip(r, fields, ver)?;
+    }
+    let scale = r.bd()?;
+    if scale.is_finite() && scale > 0.0 {
+        *ltscale = scale;
+    }
+    if old {
+        return Ok(""); // no INSUNITS
+    }
+    for fields in [
+        "d20 t l4", // TEXTSIZE, MENUNAME, TDCREATE
         from(R2004, "l3"),
         "l4 c", // TDINDWG, CECOLOR
     ] {

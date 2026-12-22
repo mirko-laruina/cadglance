@@ -16,6 +16,7 @@ pub mod geom;
 pub mod aci;
 pub mod curves;
 pub mod hatch;
+pub mod stroke;
 pub mod sheet;
 pub mod export;
 pub mod text;

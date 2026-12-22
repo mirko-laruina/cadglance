@@ -210,6 +210,7 @@ pub struct GpuScene {
     lines: wgpu::RenderPipeline,
     fill_stencil: wgpu::RenderPipeline,
     fill_color: wgpu::RenderPipeline,
+    wide: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
     pub text_boxes: Vec<TextBox>,
 }
@@ -720,6 +721,7 @@ impl GpuScene {
         // fills: even-odd parity in the stencil, then color where it is odd (and reset it)
         let fill_stencil = make("fill parity", sm, sl, sb, T::TriangleList, stencil(C::Always, S::Invert, 1), W::empty(), None);
         let fill_color = make("fill color", sm, sl, sb, T::TriangleList, stencil(C::Equal, S::Zero, 1), W::ALL, None);
+        let wide = make("wide polylines", sm, sl, sb, T::TriangleList, stencil(C::Always, S::Keep, 0), W::ALL, None);
         let text = make(
             "text",
             &text_module,
@@ -754,6 +756,7 @@ impl GpuScene {
             lines,
             fill_stencil,
             fill_color,
+            wide,
             text,
             text_boxes,
         }
@@ -880,13 +883,15 @@ impl GpuScene {
                 pass.set_vertex_buffer(5, self.inst_lay.slice((i * 4) as u64..));
             };
             if look.fills {
-                for b in self.blocks.iter().filter(|b| b.fill_count > 0) {
+                for b in self.blocks.iter().filter(|b| b.fill_count + b.wide_count > 0) {
                     bind(&mut pass, &self.fill_pos, &self.fill_col, &self.fill_lay, b.fill_start, b.inst_start);
                     let (n, k) = (b.fill_count as u32, b.inst_count as u32);
                     pass.set_pipeline(&self.fill_stencil);
                     pass.draw(0..n, 0..k);
                     pass.set_pipeline(&self.fill_color);
                     pass.draw(0..n, 0..k);
+                    pass.set_pipeline(&self.wide);
+                    pass.draw(n..n + b.wide_count as u32, 0..k);
                 }
             }
             pass.set_pipeline(&self.lines);

@@ -34,6 +34,12 @@ const POLYLINE: u64 = 0x25;
 const VERTEX: u64 = 0x26; // and the next 3
 const SEQEND: u64 = 0x2A;
 
+// The third drawing, with `LAYER` and `MODEL_SPACE` too.
+const LTYPE: u64 = 0x08;
+const DASHED: u64 = 0x21;
+const WIDE: u64 = 0x22;
+const RING: u64 = 0x23;
+
 /// Bit writer (spec ch. 2), most significant bit first.
 #[derive(Default)]
 struct Bits(Vec<bool>);
@@ -100,7 +106,31 @@ fn object(kind: u16, handle: u64, data: Bits, handles: Bits) -> Vec<u8> {
     out
 }
 
-fn layer(handle: u64, name: &str, color: u16) -> Vec<u8> {
+/// Linetype with a dash of 6 and a gap of 2.
+fn ltype() -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bl(0); // reactors
+    d.tv("DASHED");
+    d.b(false);
+    d.bs(0);
+    d.b(false);
+    d.tv("__ __");
+    d.bd(8.0);
+    d.bytes(&[b'A', 2]);
+    for length in [6.0, -2.0] {
+        d.bd(length);
+        d.bs(0); // no shape
+        [0.0; 2].into_iter().for_each(|v| d.rd(v)); // offset
+        [1.0, 0.0].into_iter().for_each(|v| d.bd(v)); // scale, rotation
+        d.bs(0);
+    }
+    d.bytes(&[0; 256]); // texts
+    let mut h = Bits::default();
+    [(4, 0), (3, 0), (5, 0)].into_iter().for_each(|(c, v)| h.h(c, v));
+    object(57, LTYPE, d, h)
+}
+
+fn layer(handle: u64, name: &str, color: u16, linetype: u64) -> Vec<u8> {
     let mut d = Bits::default();
     d.bl(0); // reactors
     d.tv(name);
@@ -110,7 +140,7 @@ fn layer(handle: u64, name: &str, color: u16) -> Vec<u8> {
     d.bs(0); // flags
     d.bs(color);
     let mut h = Bits::default();
-    [(4, 0), (3, 0), (5, 0), (5, 0), (5, 0)].into_iter().for_each(|(c, v)| h.h(c, v));
+    [(4, 0), (3, 0), (5, 0), (5, 0), (5, linetype)].into_iter().for_each(|(c, v)| h.h(c, v));
     object(51, handle, d, h)
 }
 
@@ -179,6 +209,29 @@ fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
     [0.0, 0.0, 0.0, 1.0].into_iter().for_each(|v| d.bd(v)); // rotation, extrusion
     d.b(false); // no attributes
     entity(7, handle, owner, 0, d, &[(5, block)])
+}
+
+/// Closed polyline with a bulge and the two widths of each vertex, or open with one width.
+fn lwpolyline(handle: u64, next: u64, pts: &[[f64; 2]], width: Result<f64, &[(f64, [f64; 2])]>) -> Vec<u8> {
+    let mut d = Bits::default();
+    let n = pts.len() as u32;
+    match width {
+        Ok(w) => {
+            d.bs(4);
+            d.bd(w);
+            d.bl(n);
+        }
+        Err(_) => {
+            d.bs(512 | 32 | 16);
+            [n; 3].into_iter().for_each(|v| d.bl(v)); // points, bulges, widths
+        }
+    }
+    pts[0].into_iter().for_each(|v| d.rd(v));
+    pts[1..].iter().flatten().for_each(|&v| d.dd(v));
+    let sides = width.err().unwrap_or_default();
+    sides.iter().for_each(|s| d.bd(s.0));
+    sides.iter().flat_map(|s| s.1).for_each(|v| d.bd(v));
+    entity(77, handle, MODEL_SPACE, next, d, &[])
 }
 
 /// Dimension style at scale 2, up to the text height: arrows of 2.5 and texts of 3.5, before the scale.
@@ -357,7 +410,7 @@ fn header(insunits: u16) -> Vec<u8> {
 
 fn drawing() -> Vec<u8> {
     file(vec![
-        (LAYER, layer(LAYER, "WALLS", 1)),
+        (LAYER, layer(LAYER, "WALLS", 1, 0)),
         (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", LINE, INSERT)),
         (LINE, line(LINE, MODEL_SPACE, CIRCLE, [0.0, 0.0], [100.0, 50.0])),
         (CIRCLE, circle(CIRCLE, MODEL_SPACE, INSERT, [40.0, 30.0], 12.5)),
@@ -378,7 +431,7 @@ fn annotated_drawing() -> Vec<u8> {
     let path = [[0.0, 0.0], [30.0, 40.0], [60.0, 40.0]];
     let curve = path.map(|p| [p[0], p[1] + 100.0]);
     let mut objects = vec![
-        (LAYER, layer(LAYER, "WALLS", 1)),
+        (LAYER, layer(LAYER, "WALLS", 1, 0)),
         (DIMSTYLE, dim_style()),
         (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", LEADER, POLYLINE)),
         (LEADER, leader(LEADER, CURVED_LEADER, &path, false, true)),
@@ -388,6 +441,19 @@ fn annotated_drawing() -> Vec<u8> {
     ];
     objects.extend(polyline_3d([(0, [200.0, 0.0]), (16, [900.0, 900.0]), (0, [210.0, 0.0]), (0, [210.0, 10.0])]));
     file(objects)
+}
+
+/// Linetypes at LTSCALE 1.5 (see `header`): dashes of 9 and gaps of 3.
+fn dashed_drawing() -> Vec<u8> {
+    file(vec![
+        (LTYPE, ltype()),
+        (LAYER, layer(LAYER, "AXES", 1, LTYPE)),
+        (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", DASHED, RING)),
+        (DASHED, line(DASHED, MODEL_SPACE, WIDE, [0.0, 0.0], [100.0, 0.0])),
+        (WIDE, lwpolyline(WIDE, RING, &[[0.0, 50.0], [40.0, 50.0], [40.0, 70.0]], Ok(4.0))),
+        // circle of radius 10, from 2 to 4 wide and back
+        (RING, lwpolyline(RING, 0, &[[70.0, 60.0], [90.0, 60.0]], Err(&[(1.0, [2.0, 4.0]), (1.0, [4.0, 2.0])]))),
+    ])
 }
 
 /// The whole file: section locators, objects, header variables, classes (none), object map (spec ch. 3, 9, 10, 23).
@@ -637,6 +703,55 @@ fn draws_annotations_and_3d_polylines() {
 }
 
 #[test]
+fn draws_dashes_and_widths() {
+    let mut d = Drawing::load(&dashed_drawing(), 1).unwrap();
+    assert!(d.errors.is_empty(), "{:?}", d.errors);
+    assert_eq!((d.ltscale, &d.linetypes[&LTYPE][..]), (1.5, &[6.0, -2.0][..]));
+    assert!(d.entities.values().all(|e| e.exact && e.linetype.is_none()));
+    let Kind::LwPolyline { widths, .. } = &d.entities[&RING].kind else { panic!() };
+    assert_eq!(widths[..], [[2.0, 4.0], [4.0, 2.0]]);
+    d.entities.get_mut(&RING).unwrap().linetype = Some(0); // continuous
+
+    let s = Scene::build(&d, MODEL_SPACE);
+    let of = |h: u64| s.ids.iter().filter(|&&id| id as u64 == h).count();
+    assert_eq!([DASHED, WIDE].map(of), [9, 7], "8 whole periods in 100; 6 dashes, one around the corner");
+    assert!(s.blocks[0].fill_count == 0 && s.blocks[0].wide_count > 0, "no parity: crossings are not holes");
+    // how many triangles cover a point
+    let [cx, cy] = s.centers[0];
+    let fill: Vec<_> = s.fill_positions.chunks(2).map(|p| [p[0] as f64 + cx, p[1] as f64 + cy]).collect();
+    let covered = |p: [f64; 2]| {
+        let left = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0.0;
+        fill.chunks(3).filter(|t| left(t[0], t[1]) == left(t[1], t[2]) && left(t[1], t[2]) == left(t[2], t[0])).count()
+    };
+    assert_eq!([[2.0, 51.9], [2.0, 52.1], [6.0, 50.1], [12.0, 48.1]].map(covered), [1, 0, 0, 1]);
+    assert_eq!([[80.1, 51.4], [80.1, 48.6], [80.1, 48.4], [80.1, 51.6]].map(covered), [1, 1, 0, 0], "3 wide there");
+    for i in 0..360 {
+        let (sin, cos) = (i as f64 + 0.37).to_radians().sin_cos();
+        assert!([9.3, 10.0, 10.7].iter().all(|r| covered([80.0 + r * cos, 60.0 + r * sin]) > 0), "at {i} degrees");
+    }
+
+    let picker = Picker::new(&s);
+    let pick = |x: f64, y: f64| {
+        let find = |seg| picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, &|_| false, seg);
+        let snap = find(false).1.map(|h| (h.kind, [h.p[0] + s.origin[0], h.p[1] + s.origin[1]].map(|v| (v * 100.0).round() / 100.0)));
+        (find(true).0.is_some(), snap)
+    };
+    assert_eq!(pick(0.1, 0.1).1, Some((SnapKind::End, [0.0, 0.0])));
+    assert_eq!(pick(50.1, 0.1).1, Some((SnapKind::Mid, [50.0, 0.0])));
+    assert_eq!(pick(40.1, 50.1).1, Some((SnapKind::End, [40.0, 50.0])));
+    assert_eq!(pick(6.4, 0.1), (true, None), "the end of a dash is not a point of the drawing");
+    assert_eq!(pick(14.0, 0.1), (true, None), "nor its middle");
+    assert_eq!(pick(8.0, 0.1), (false, None), "a gap");
+    let length = |h| format!("{:?}", entity_details(&d, h).unwrap().values.iter().find(|v| v.0 == "Length").unwrap().1);
+    assert_eq!([DASHED, WIDE].map(length), ["Len(100.0)", "Len(60.0)"]);
+
+    // a scale that would give millions of dashes
+    d.ltscale = 1e-6;
+    let s = Scene::build(&d, MODEL_SPACE);
+    assert_eq!(s.ids.iter().filter(|&&id| id as u64 == DASHED).count(), 1);
+}
+
+#[test]
 fn truncated_file_is_an_error() {
     let f = drawing();
     for n in 0..f.len() {
@@ -646,7 +761,7 @@ fn truncated_file_is_an_error() {
 
 #[test]
 fn damaged_file_does_not_crash() {
-    for f in [drawing(), annotated_drawing()] {
+    for f in [drawing(), annotated_drawing(), dashed_drawing()] {
         for i in 0..f.len() {
             let mut bad = f.clone();
             bad[i] ^= 0xFF;

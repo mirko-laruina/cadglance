@@ -245,14 +245,16 @@ impl Canvas {
             (start..start + count).filter(|&i| scene.inst_shown(i, frozen)).map(|i| (i, mul(to_page, &inst_xf(scene, i))))
         };
         if o.fills {
-            for b in scene.blocks.iter().filter(|b| b.fill_count > 0) {
-                let pts = &scene.fill_positions[b.fill_start * 2..(b.fill_start + b.fill_count) * 2];
+            let hatches = scene.blocks.iter().map(|b| (b, b.fill_start, b.fill_count, true));
+            let wide = scene.blocks.iter().map(|b| (b, b.fill_start + b.fill_count, b.wide_count, false));
+            for (b, start, count, even_odd) in hatches.chain(wide).filter(|r| r.2 > 0) {
+                let pts = &scene.fill_positions[start * 2..(start + count) * 2];
                 let local = bounds(pts);
                 for (i, m) in instances(b.inst_start, b.inst_count).filter(|(_, m)| overlaps(m, local, clip)) {
-                    // one even-odd path per colour: holes of hatches stay open
+                    // one path per colour, even-odd for the holes of hatches; wide polylines may overlap
                     let mut paths: Vec<([u8; 3], String, Vec<[f32; 2]>)> = Vec::new();
                     for (n, t) in pts.chunks_exact(6).enumerate() {
-                        let v = b.fill_start + n * 3;
+                        let v = start + n * 3;
                         let layer = eff_layer(scene, scene.fill_layers[v], i);
                         if !visible(layer) {
                             continue;
@@ -270,7 +272,7 @@ impl Canvas {
                     }
                     for (color, mut path, poly) in paths {
                         self.polygon(&mut path, &m, &poly);
-                        self.fill(color, &path);
+                        self.fill(color, &path, even_odd);
                     }
                 }
             }
@@ -382,13 +384,16 @@ impl Canvas {
         .unwrap();
     }
 
-    fn fill(&mut self, color: [u8; 3], path: &str) {
+    fn fill(&mut self, color: [u8; 3], path: &str, even_odd: bool) {
         if path.is_empty() {
             return;
         }
         match self.format {
-            Format::Pdf => write!(self.body, "{} rg\n{path}f*\n", rgb(color)),
-            Format::Svg => writeln!(self.body, r#"<path fill="{}" fill-rule="evenodd" d="{path}"/>"#, hex(color)),
+            Format::Pdf => write!(self.body, "{} rg\n{path}{}\n", rgb(color), if even_odd { "f*" } else { "f" }),
+            Format::Svg => {
+                let rule = if even_odd { "evenodd" } else { "nonzero" };
+                writeln!(self.body, r#"<path fill="{}" fill-rule="{rule}" d="{path}"/>"#, hex(color))
+            }
         }
         .unwrap();
     }

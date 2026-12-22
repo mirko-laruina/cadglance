@@ -347,6 +347,8 @@ fn enc_color(r: &mut Bits) -> Result<(Color, bool)> {
 pub struct EntHandles {
     pub owner: Option<u64>,
     pub layer: u64,
+    /// None: by layer. 0: continuous.
+    pub linetype: Option<u64>,
     /// R2000 only: next entity in the owner's chain (0 = none).
     pub next: u64,
 }
@@ -363,9 +365,9 @@ pub fn ent_common_handles(f: &mut Frame, c: &EntCommon) -> Result<EntHandles> {
     let mut next = 0;
     let old = f.ver < Version::R2000;
     // R13-R14: layer and linetype come before the entity links, R2000+ after them.
-    let mut layer = 0;
+    let (mut layer, mut linetype) = (0, None);
     if old {
-        layer = layer_ltype(f, c)?;
+        (layer, linetype) = layer_ltype(f, c)?;
     }
     if f.ver <= Version::R2000 {
         // Without links the chain is implied: previous = handle - 1, next = handle + 1.
@@ -379,7 +381,7 @@ pub fn ent_common_handles(f: &mut Frame, c: &EntCommon) -> Result<EntHandles> {
         f.href()?;
     }
     if !old {
-        layer = layer_ltype(f, c)?;
+        (layer, linetype) = layer_ltype(f, c)?;
     }
     if c.material_flags == 3 {
         f.href()?;
@@ -390,15 +392,18 @@ pub fn ent_common_handles(f: &mut Frame, c: &EntCommon) -> Result<EntHandles> {
     for _ in 0..c.visual_styles {
         f.href()?;
     }
-    Ok(EntHandles { owner, layer, next })
+    Ok(EntHandles { owner, layer, linetype, next })
 }
 
-fn layer_ltype(f: &mut Frame, c: &EntCommon) -> Result<u64> {
+fn layer_ltype(f: &mut Frame, c: &EntCommon) -> Result<(u64, Option<u64>)> {
     let layer = f.href()?;
-    if c.ltype_flags == 3 {
-        f.href()?;
-    }
-    Ok(layer)
+    let linetype = match c.ltype_flags {
+        0 => None,
+        3 => Some(f.href()?),
+        // shortcut: BYBLOCK (1) is continuous like CONTINUOUS (2), dash per instance if blocks need it
+        _ => Some(0),
+    };
+    Ok((layer, linetype))
 }
 
 #[cfg(test)]

@@ -16,6 +16,9 @@ pub struct Entity {
     pub handle: u64,
     pub layer: u64,
     pub color: Color,
+    /// None: by layer. 0: continuous. Else a key of `Drawing::linetypes`.
+    pub linetype: Option<u64>,
+    pub linetype_scale: f64,
     pub invisible: bool,
     /// Owner from the handle stream; only stored for entmode 0 (block members, vertices, attribs).
     pub owner: Option<u64>,
@@ -85,10 +88,12 @@ pub enum Kind {
         tangents: [P2; 2],
         knot_param: i32,
     },
-    LwPolyline { closed: bool, pts: Vec<P2>, bulges: Vec<f64>, const_width: f64, extrusion: [f64; 3] },
+    /// `widths`: at the start and at the end of the segment after each vertex. Empty: all `const_width`.
+    LwPolyline { closed: bool, pts: Vec<P2>, bulges: Vec<f64>, const_width: f64, widths: Vec<[f64; 2]>, extrusion: [f64; 3] },
     /// Also the 3D polyline, seen in plan: no bulges, extrusion along z.
     Polyline2d { closed: bool, vertices: Vec<u64>, extrusion: [f64; 3] },
-    Vertex2d { p: P2, bulge: f64 },
+    /// `width` at the start and at the end of the segment to the next vertex.
+    Vertex2d { p: P2, bulge: f64, width: [f64; 2] },
     /// `arrow_size` is 0 when the entity does not store it: see `Drawing::dim_size`.
     Leader { pts: Vec<P2>, spline: bool, arrow: bool, arrow_size: f64, dimstyle: u64 },
     /// `pts` is the path as drawn by the user, `segs` the lines of the elements.
@@ -222,15 +227,13 @@ pub fn parse_entity(f: &mut Frame, kind_name: Option<&str>) -> Result<Entity> {
             r.rc()?; // flags
             let p = r.bd3()?;
             let sw = r.bd()?;
-            if sw >= 0.0 {
-                r.bd()?;
-            }
+            let width = if sw >= 0.0 { [sw, r.bd()?] } else { [-sw; 2] };
             let bulge = r.bd()?;
             if ver >= Version::R2010 {
                 r.bl()?; // vertex id
             }
             r.bd()?; // tangent dir
-            Kind::Vertex2d { p: xy(p), bulge }
+            Kind::Vertex2d { p: xy(p), bulge, width }
         }
         16 => {
             r.rc()?; // spline type
@@ -243,7 +246,7 @@ pub fn parse_entity(f: &mut Frame, kind_name: Option<&str>) -> Result<Entity> {
             let flags = r.rc()?;
             let p = r.bd3()?;
             // A control point of a splined polyline is not on the curve.
-            if flags & 16 != 0 { Kind::Other } else { Kind::Vertex2d { p: xy(p), bulge: 0.0 } }
+            if flags & 16 != 0 { Kind::Other } else { Kind::Vertex2d { p: xy(p), bulge: 0.0, width: [0.0; 2] } }
         }
         45 => {
             r.b()?;
@@ -502,6 +505,8 @@ pub fn parse_entity(f: &mut Frame, kind_name: Option<&str>) -> Result<Entity> {
         handle: f.handle,
         layer: h.layer,
         color: c.color,
+        linetype: h.linetype,
+        linetype_scale: c.linetype_scale,
         invisible: c.invisible,
         owner: h.owner,
         kind,
@@ -659,11 +664,11 @@ fn lwpolyline(r: &mut Bits, ver: Version) -> Result<Kind> {
     for _ in 0..nids {
         r.bl()?;
     }
+    let mut widths = Vec::with_capacity(nwidths);
     for _ in 0..nwidths {
-        r.bd()?;
-        r.bd()?;
+        widths.push([r.bd()?, r.bd()?]);
     }
-    Ok(Kind::LwPolyline { closed: flag & 512 != 0, pts, bulges, const_width, extrusion })
+    Ok(Kind::LwPolyline { closed: flag & 512 != 0, pts, bulges, const_width, widths, extrusion })
 }
 
 fn mline(r: &mut Bits) -> Result<Kind> {

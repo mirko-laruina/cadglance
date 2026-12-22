@@ -98,7 +98,7 @@ pub fn entity_details(d: &Drawing, h: u64) -> Option<EntityInfo> {
         Kind::Polyline2d { closed, vertices, extrusion } => {
             let (mut pts, mut bul) = (Vec::new(), Vec::new());
             for vh in vertices {
-                if let Some(Kind::Vertex2d { p, bulge }) = d.entities.get(vh).map(|e| &e.kind) {
+                if let Some(Kind::Vertex2d { p, bulge, .. }) = d.entities.get(vh).map(|e| &e.kind) {
                     pts.push(*p);
                     bul.push(*bulge);
                 }
