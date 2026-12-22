@@ -64,6 +64,7 @@ struct Payload {
     layers: Vec<u8>,
     fill_layers: Vec<u8>,
     inst_layers: Vec<u8>,
+    inst_inserts: Vec<u8>,
     curved: Vec<u8>,
     snap_positions: Vec<u8>,
     snap_kinds: Vec<u8>,
@@ -86,6 +87,7 @@ impl Payload {
             layers: u16_bytes(&scene.layers),
             fill_layers: u16_bytes(&scene.fill_layers),
             inst_layers: u16_bytes(&scene.inst_layers),
+            inst_inserts: scene.inst_inserts.iter().flat_map(|x| x.to_le_bytes()).collect(),
             curved: scene.curved.clone(),
             snap_positions: f32_bytes(&scene.snap_positions),
             snap_kinds: scene.snap_kinds.iter().map(|k| *k as u8).collect(),
@@ -93,7 +95,7 @@ impl Payload {
         }
     }
 
-    fn files(&self) -> [(&'static str, &[u8]); 15] {
+    fn files(&self) -> [(&'static str, &[u8]); 16] {
         [
             ("meta.json", &self.meta),
             ("positions.bin", &self.positions),
@@ -106,6 +108,7 @@ impl Payload {
             ("layers.bin", &self.layers),
             ("filllayers.bin", &self.fill_layers),
             ("instlayers.bin", &self.inst_layers),
+            ("instinserts.bin", &self.inst_inserts),
             ("curved.bin", &self.curved),
             ("snappos.bin", &self.snap_positions),
             ("snapkinds.bin", &self.snap_kinds),
@@ -334,9 +337,10 @@ fn serve(mut s: TcpStream, v: &Viewer) -> std::io::Result<()> {
             }
         }
         t if t.starts_with("/entity?h=") => {
-            info = u64::from_str_radix(&t["/entity?h=".len()..], 16)
-                .ok()
-                .and_then(|h| entity_info(&v.drawing, h));
+            info = t["/entity?h=".len()..].split_once("&insert=").and_then(|(h, insert)| {
+                let hex = |s| u64::from_str_radix(s, 16).ok();
+                entity_info(&v.drawing, hex(h)?, hex(insert)?)
+            });
             match &info {
                 Some(j) => ("200 OK", "application/json; charset=utf-8", j.as_bytes()),
                 None => ("404 Not Found", "text/plain", b"entity not found"),

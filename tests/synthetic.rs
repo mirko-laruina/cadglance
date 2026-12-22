@@ -2,7 +2,7 @@
 
 use cadglance::crc::crc8;
 use cadglance::drawing::Drawing;
-use cadglance::entities::Kind;
+use cadglance::entities::{Kind, Text};
 use cadglance::export::{Format, Layer, Options, Tab, export};
 use cadglance::geom::Scene;
 use cadglance::info::entity_details;
@@ -545,6 +545,48 @@ fn snaps_to_the_points_of_the_drawing() {
 }
 
 #[test]
+fn tells_the_block_and_the_attributes_of_an_element() {
+    let mut d = Drawing::load(&drawing(), 1).unwrap();
+    let attribute = 0x60;
+    let mut e = d.entities[&LINE].clone();
+    let text = Text {
+        insert: [200.0, 40.0],
+        align: [0.0; 2],
+        height: 2.0,
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        halign: 0,
+        valign: 0,
+        value: "D-07".into(),
+        extrusion: [0.0, 0.0, 1.0],
+        style: 0,
+    };
+    (e.handle, e.owner, e.kind) = (attribute, Some(INSERT), Kind::Attrib { text, tag: "CODE".into(), flags: 0, is_def: false });
+    d.entities.insert(attribute, e);
+    let Kind::Insert { block, attribs, .. } = &mut d.entities.get_mut(&INSERT).unwrap().kind else { panic!() };
+    attribs.push(attribute);
+    let name = d.blocks[block].name.clone();
+
+    let s = Scene::build(&d, MODEL_SPACE);
+    let picker = Picker::new(&s);
+    let insert_at = |x: f64, y: f64| {
+        let hit = picker.pick(&s, [x - s.origin[0], y - s.origin[1]], 0.5, &|_| true, &|_| false, true).0.unwrap();
+        s.inst_inserts[hit.inst] as u64
+    };
+    assert_eq!((insert_at(200.0, 19.0), insert_at(20.0, 10.0)), (INSERT, 0));
+
+    let last_two = |h, insert| {
+        let v = entity_details(&d, h, insert).unwrap().values;
+        format!("{:?}", &v[v.len() - 2..])
+    };
+    let expected = format!("[(\"Block\", Text({name:?})), (\"CODE\", Text(\"D-07\"))]");
+    assert_eq!(last_two(DOOR_LINE, INSERT), expected);
+    assert_eq!(last_two(attribute, 0), expected, "an attribute belongs to its INSERT");
+    assert!(!last_two(LINE, 0).contains("Block"));
+}
+
+#[test]
 fn a_frozen_insert_hides_nested_blocks() {
     let mut d = Drawing::load(&drawing(), 1).unwrap();
     let (frozen, wrap, nested) = (0x60, 0x61, 0x62);
@@ -665,7 +707,7 @@ fn reads_annotations_and_3d_polylines() {
     assert_eq!(segs[1..3], [[[101.0, 1.0], [104.0, 1.0]], [[106.0, 1.0], [109.0, 1.0]]], "cut on the first side");
     assert_eq!(segs[8], [[101.0, 9.0], [101.0, 1.0]], "back to the first vertex");
     let value = |h, name| {
-        let v = entity_details(&d, h).unwrap().values;
+        let v = entity_details(&d, h, 0).unwrap().values;
         format!("{:?}", v.iter().find(|v| v.0 == name).unwrap().1)
     };
     assert_eq!(value(LEADER, "Length"), "Len(80.0)");
@@ -742,7 +784,7 @@ fn draws_dashes_and_widths() {
     assert_eq!(pick(6.4, 0.1), (true, None), "the end of a dash is not a point of the drawing");
     assert_eq!(pick(14.0, 0.1), (true, None), "nor its middle");
     assert_eq!(pick(8.0, 0.1), (false, None), "a gap");
-    let length = |h| format!("{:?}", entity_details(&d, h).unwrap().values.iter().find(|v| v.0 == "Length").unwrap().1);
+    let length = |h| format!("{:?}", entity_details(&d, h, 0).unwrap().values.iter().find(|v| v.0 == "Length").unwrap().1);
     assert_eq!([DASHED, WIDE].map(length), ["Len(100.0)", "Len(60.0)"]);
 
     // a scale that would give millions of dashes
@@ -768,7 +810,7 @@ fn damaged_file_does_not_crash() {
             if let Ok(d) = Drawing::load(&bad, 1) {
                 Scene::build(&d, MODEL_SPACE);
                 sheets(&d);
-                d.entities.keys().for_each(|&h| drop(entity_details(&d, h)));
+                d.entities.keys().for_each(|&h| drop(entity_details(&d, h, 0)));
             }
         }
     }

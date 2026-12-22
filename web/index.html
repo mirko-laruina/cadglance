@@ -1183,7 +1183,7 @@ async function showInfo(hit) {
   panel.innerHTML = `<p class="muted">Loading…</p>`;
   let info;
   try {
-    const r = await fetch(`entity?h=${id.toString(16)}`);
+    const r = await fetch(`entity?h=${id.toString(16)}&insert=${part.data.instInsert[inst].toString(16)}`);
     if (!r.ok) throw new Error(r.status);
     info = await r.json();
   } catch (e) {
@@ -1423,16 +1423,16 @@ async function loadPart(i) {
   const t0 = performance.now();
   const get = (u) => fetch(`page/${i}/${u}`).then((r) => { if (!r.ok) throw new Error(u + " " + r.status); return r; });
   const bin = (u) => get(u).then((r) => r.arrayBuffer());
-  const [m, pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, curved, spos, skind, slay] = await Promise.all([
+  const [m, pos, col, ids, lay, fpos, fcol, flay, inst, icol, ilay, iins, curved, spos, skind, slay] = await Promise.all([
     get("meta.json").then((r) => r.json()),
     bin("positions.bin"), bin("colors.bin"), bin("ids.bin"), bin("layers.bin"),
     bin("fillpos.bin"), bin("fillcol.bin"), bin("filllayers.bin"),
-    bin("instances.bin"), bin("instcol.bin"), bin("instlayers.bin"),
+    bin("instances.bin"), bin("instcol.bin"), bin("instlayers.bin"), bin("instinserts.bin"),
     bin("curved.bin"), bin("snappos.bin"), bin("snapkinds.bin"), bin("snaplayers.bin"),
   ]);
   const t1 = performance.now();
   const data = { pos: new Float32Array(pos), ids: new Uint32Array(ids), lay: new Uint16Array(lay), inst: new Float32Array(inst),
-    instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay),
+    instCol: new Uint8Array(icol), instLay: new Uint16Array(ilay), instInsert: new Uint32Array(iins),
     curved: new Uint8Array(curved), snapPos: new Float32Array(spos), snapKind: new Uint8Array(skind), snapLay: new Uint16Array(slay) };
   const mk = (arr) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return b; };
   const bufs = {}, sceneVao = gl.createVertexArray();

@@ -86,6 +86,8 @@ pub struct Scene {
     pub fill_layers: Vec<u16>,
     /// 2 per instance: layer used by layer-0 entities inside, index into `frozen_sets`.
     pub inst_layers: Vec<u16>,
+    /// Handle of the INSERT (or DIMENSION) that placed the instance, 0 for the space itself.
+    pub inst_inserts: Vec<u32>,
     /// Distinct sets of INSERT layers above an instance: a frozen one hides all of it. Only layers
     /// frozen in the DWG or in a viewport can be frozen, the others are left out. Set 0 is empty.
     pub frozen_sets: Vec<Vec<u16>>,
@@ -150,6 +152,8 @@ pub struct TextItem {
 }
 
 struct Kid {
+    /// Entity that places the block.
+    insert: u32,
     block: u64,
     xfs: Vec<Xf>,
     layer: u64,
@@ -495,7 +499,7 @@ impl Scene {
 
         // 2. World instances of every block, with their inherited colors.
         let top = [rgba(aci_rgb(7)), colors.layer0.map_or(rgba(aci_rgb(7)), |l| colors.layer_rgba(l))];
-        let mut instances: HashMap<u64, Vec<(Xf, InstColors, InstLayers)>> = HashMap::new();
+        let mut instances: HashMap<u64, Vec<(Xf, InstColors, InstLayers, u32)>> = HashMap::new();
         let top_layers = [colors.layer_idx(colors.layer0.unwrap_or(0)), 0];
         let mut freezable: Vec<bool> = colors.sorted.iter().map(|l| l.flags & 1 != 0).collect();
         for e in d.entities.values() {
@@ -508,9 +512,9 @@ impl Scene {
             }
         }
         let mut frozen_sets: Vec<Vec<u16>> = vec![Vec::new()];
-        let mut stack: Vec<(u64, Xf, InstColors, InstLayers, u32)> = vec![(model_space, IDENTITY, top, top_layers, 0)];
-        while let Some((b, w, cols, lays, depth)) = stack.pop() {
-            instances.entry(b).or_default().push((w, cols, lays));
+        let mut stack: Vec<(u64, Xf, InstColors, InstLayers, u32, u32)> = vec![(model_space, IDENTITY, top, top_layers, 0, 0)];
+        while let Some((b, w, cols, lays, insert, depth)) = stack.pop() {
+            instances.entry(b).or_default().push((w, cols, lays, insert));
             if depth >= 16 {
                 continue; // recursive block reference
             }
@@ -535,7 +539,7 @@ impl Scene {
                     }
                     let kls = [inherit, set];
                     for x in &kid.xfs {
-                        stack.push((kid.block, mul(&w, x), kc, kls, depth + 1));
+                        stack.push((kid.block, mul(&w, x), kc, kls, kid.insert, depth + 1));
                     }
                 }
             }
@@ -575,6 +579,7 @@ impl Scene {
             layers: Vec::new(),
             fill_layers: Vec::new(),
             inst_layers: Vec::new(),
+            inst_inserts: Vec::new(),
             frozen_sets,
             layers_json: colors.layers_json(),
             layer_list: colors
@@ -634,7 +639,7 @@ impl Scene {
             s.fill_cols.iter().chain(s.wide.iter().map(|w| &w.1)).for_each(|c| scene.fill_colors.extend_from_slice(c));
             scene.fill_layers.extend(s.fill_layers.iter().copied().chain(s.wide.iter().map(|w| w.2)));
             let inst_start = scene.instances.len() / 6;
-            for (x, cols, lays) in xs {
+            for (x, cols, lays, insert) in xs {
                 // fold the block center into the translation, then move to the world origin
                 let t = apply(x, center);
                 for v in [x[0], x[1], x[2], x[3], t[0] - origin[0], t[1] - origin[1]] {
@@ -643,6 +648,7 @@ impl Scene {
                 scene.inst_colors.extend_from_slice(&cols[0]);
                 scene.inst_colors.extend_from_slice(&cols[1]);
                 scene.inst_layers.extend_from_slice(lays);
+                scene.inst_inserts.push(*insert);
             }
             for t in &s.texts {
                 let mut t = t.clone();
@@ -779,12 +785,12 @@ fn add_entity(d: &Drawing, colors: &Colors, e: &Entity, in_model_space: bool, to
                     xfs.push(if extrusion[2] < 0.0 { mul(&MIRROR_X, &m) } else { m });
                 }
             }
-            s.kids.push(Kid { block: *block, xfs, layer: e.layer, color: e.color });
+            s.kids.push(Kid { insert: s.cur, block: *block, xfs, layer: e.layer, color: e.color });
             return;
         }
         // Dimension blocks are stored in world coordinates.
         Kind::Dimension { block } => {
-            s.kids.push(Kid { block: *block, xfs: vec![IDENTITY], layer: e.layer, color: e.color });
+            s.kids.push(Kid { insert: s.cur, block: *block, xfs: vec![IDENTITY], layer: e.layer, color: e.color });
             return;
         }
         _ => {}

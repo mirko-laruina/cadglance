@@ -2299,13 +2299,13 @@ impl App {
                             let p = d.part(view);
                             let b = &p.gpu.text_boxes[i];
                             let batch = p.scene.texts[b.text].batch;
-                            Some(Selection { view, segs: vec![], quad: Some(b.corners), info: entity_details(&d.drawing, b.id as u64), batch, inst: b.inst })
+                            Some(Selection { view, segs: vec![], quad: Some(b.corners), info: entity_details(&d.drawing, b.id as u64, p.scene.inst_inserts[b.inst] as u64), batch, inst: b.inst })
                         } else if let (Some((view, h)), _) = d.pick(w, tol, true) {
                             (h.id != 0).then(|| Selection {
                                 view,
                                 segs: entity_segments(&d.part(view).scene, h.batch, h.inst, h.id),
                                 quad: None,
-                                info: entity_details(&d.drawing, h.id as u64),
+                                info: entity_details(&d.drawing, h.id as u64, d.part(view).scene.inst_inserts[h.inst] as u64),
                                 batch: h.batch,
                                 inst: h.inst,
                             })

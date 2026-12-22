@@ -45,7 +45,8 @@ pub struct EntityInfo {
     pub values: Vec<(String, InfoValue)>,
 }
 
-pub fn entity_details(d: &Drawing, h: u64) -> Option<EntityInfo> {
+/// `insert`: the INSERT that placed the entity (`Scene::inst_inserts`), 0 if none.
+pub fn entity_details(d: &Drawing, h: u64, insert: u64) -> Option<EntityInfo> {
     let e = d.entities.get(&h)?;
     let tol = 1e-3;
     let deg = |r: f64| r.to_degrees();
@@ -194,6 +195,23 @@ pub fn entity_details(d: &Drawing, h: u64) -> Option<EntityInfo> {
         }
         _ => {}
     }
+    let mut values: Vec<_> = v.into_iter().map(|(n, x)| (n.to_string(), x)).collect();
+
+    // An attribute is drawn beside its block, not inside it: its owner is the INSERT.
+    let insert = if let Kind::Attrib { is_def: false, .. } = e.kind { e.owner.unwrap_or(0) } else { insert };
+    if let Some(Kind::Insert { block, attribs, .. }) = d.entities.get(&insert).map(|i| &i.kind) {
+        if let Some(b) = d.blocks.get(block) {
+            values.push(("Block".into(), V::Text(b.name.clone())));
+        }
+        for a in attribs {
+            if let Some(Kind::Attrib { text, tag, .. }) = d.entities.get(a).map(|a| &a.kind) {
+                // the multi-line attributes of 2018 files are not decoded: no tag
+                if !tag.is_empty() {
+                    values.push((tag.clone(), V::Text(clean_text(&text.value))));
+                }
+            }
+        }
+    }
 
     let layer = d.layers.get(&e.layer).map_or_else(|| format!("#{:X}", e.layer), |l| l.name.clone());
     let color = match e.color {
@@ -203,12 +221,12 @@ pub fn entity_details(d: &Drawing, h: u64) -> Option<EntityInfo> {
         Color::Rgb(c) => format!("RGB {},{},{}", c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF),
     };
     let type_name = d.types.get(&h).map_or_else(|| "?".to_string(), |&t| d.type_name(t));
-    Some(EntityInfo { handle: h, type_name, layer, color, values: v.into_iter().map(|(n, x)| (n.to_string(), x)).collect() })
+    Some(EntityInfo { handle: h, type_name, layer, color, values })
 }
 
 /// JSON for the web viewer.
-pub fn entity_info(d: &Drawing, h: u64) -> Option<String> {
-    let i = entity_details(d, h)?;
+pub fn entity_info(d: &Drawing, h: u64, insert: u64) -> Option<String> {
+    let i = entity_details(d, h, insert)?;
     let values: Vec<String> = i
         .values
         .iter()
