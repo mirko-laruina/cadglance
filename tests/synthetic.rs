@@ -98,7 +98,7 @@ fn layer(handle: u64, name: &str, color: u16) -> Vec<u8> {
     d.bs(0); // flags
     d.bs(color);
     let mut h = Bits::default();
-    [(4, 0), (3, 0), (5, 0), (5, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    [(4, 0), (3, 0), (5, 0), (5, 0), (5, 0)].into_iter().for_each(|(c, v)| h.h(c, v));
     object(51, handle, d, h)
 }
 
@@ -110,14 +110,14 @@ fn block(handle: u64, name: &str, first: u64, last: u64) -> Vec<u8> {
     d.bs(0);
     d.b(false);
     d.raw(0, 5); // anonymous, has attdefs, xref, overlaid, loaded
-    [0.0; 3].map(|v| d.bd(v)); // base point
+    [0.0; 3].into_iter().for_each(|v| d.bd(v)); // base point
     d.tv(""); // xref path
     d.bytes(&[0]); // no insert counts
     d.tv(""); // description
     d.bl(0); // preview size
     let mut h = Bits::default();
     // owner, dictionary, NULL, BLOCK, first, last, ENDBLK, layout
-    [(4, 0), (3, 0), (5, 0), (3, 0), (4, first), (4, last), (3, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    [(4, 0), (3, 0), (5, 0), (3, 0), (4, first), (4, last), (3, 0), (5, 0)].into_iter().for_each(|(c, v)| h.h(c, v));
     object(49, handle, d, h)
 }
 
@@ -135,7 +135,7 @@ fn entity(kind: u16, handle: u64, owner: u64, next: u64, own: Bits, own_handles:
     d.bytes(&[29]); // line weight by layer
     d.0.extend(own.0);
     let mut h = Bits::default();
-    [(4, owner), (3, 0), (4, 0), (4, next), (5, LAYER)].map(|(c, v)| h.h(c, v));
+    [(4, owner), (3, 0), (4, 0), (4, next), (5, LAYER)].into_iter().for_each(|(c, v)| h.h(c, v));
     own_handles.iter().for_each(|&(c, v)| h.h(c, v));
     object(kind, handle, d, h)
 }
@@ -154,7 +154,7 @@ fn line(handle: u64, owner: u64, next: u64, a: [f64; 2], b: [f64; 2]) -> Vec<u8>
 
 fn circle(handle: u64, owner: u64, next: u64, center: [f64; 2], radius: f64) -> Vec<u8> {
     let mut d = Bits::default();
-    [center[0], center[1], 0.0, radius].map(|v| d.bd(v));
+    [center[0], center[1], 0.0, radius].into_iter().for_each(|v| d.bd(v));
     d.b(true);
     d.b(true);
     entity(18, handle, owner, next, d, &[])
@@ -162,9 +162,9 @@ fn circle(handle: u64, owner: u64, next: u64, center: [f64; 2], radius: f64) -> 
 
 fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
     let mut d = Bits::default();
-    [at[0], at[1], 0.0].map(|v| d.bd(v));
+    [at[0], at[1], 0.0].into_iter().for_each(|v| d.bd(v));
     d.raw(3, 2); // scale 1,1,1
-    [0.0, 0.0, 0.0, 1.0].map(|v| d.bd(v)); // rotation, extrusion
+    [0.0, 0.0, 0.0, 1.0].into_iter().for_each(|v| d.bd(v)); // rotation, extrusion
     d.b(false); // no attributes
     entity(7, handle, owner, 0, d, &[(5, block)])
 }
@@ -172,21 +172,21 @@ fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
 /// Viewport of 200 x 100 at (150, 100) on the paper, 1:10, turned by 90 degrees, with `LAYER` hidden.
 fn viewport(handle: u64, next: u64, direction: [f64; 3]) -> Vec<u8> {
     let mut d = Bits::default();
-    [150.0, 100.0, 0.0, 200.0, 100.0].map(|v| d.bd(v)); // center, size
-    [50.0, 20.0, 0.0].map(|v| d.bd(v)); // target
-    direction.map(|v| d.bd(v));
+    [150.0, 100.0, 0.0, 200.0, 100.0].into_iter().for_each(|v| d.bd(v)); // center, size
+    [50.0, 20.0, 0.0].into_iter().for_each(|v| d.bd(v)); // target
+    direction.into_iter().for_each(|v| d.bd(v));
     d.bd(std::f64::consts::FRAC_PI_2); // twist
     d.bd(1000.0); // view height
-    [50.0, 0.0, 0.0, 0.0].map(|v| d.bd(v)); // lens, clip planes, snap angle
-    [30.0, 40.0].map(|v| d.rd(v)); // view center
-    [0.0; 6].map(|v| d.rd(v)); // snap base, snap and grid spacing
+    [50.0, 0.0, 0.0, 0.0].into_iter().for_each(|v| d.bd(v)); // lens, clip planes, snap angle
+    [30.0, 40.0].into_iter().for_each(|v| d.rd(v)); // view center
+    [0.0; 6].into_iter().for_each(|v| d.rd(v)); // snap base, snap and grid spacing
     d.bs(100); // circle zoom
     d.bl(1); // frozen layers
     d.bl(0x8060); // status
     d.tv(""); // style sheet
     d.bytes(&[0]); // render mode
     d.raw(0, 2);
-    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|v| d.bd(v)); // UCS, elevation
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].into_iter().for_each(|v| d.bd(v)); // UCS, elevation
     d.bs(0);
     entity(34, handle, PAPER_SPACE, next, d, &[(5, LAYER), (5, 0)])
 }
@@ -198,27 +198,27 @@ fn layout(handle: u64, name: &str, tab: u32, block: u64) -> Vec<u8> {
     d.tv(""); // page setup
     d.tv(""); // printer
     d.bs(0);
-    [10.0, 10.0, 10.0, 10.0, 297.0, 420.0].map(|v| d.bd(v)); // margins, paper size
+    [10.0, 10.0, 10.0, 10.0, 297.0, 420.0].into_iter().for_each(|v| d.bd(v)); // margins, paper size
     d.tv("A3");
-    [0.0; 2].map(|v| d.bd(v)); // plot origin
-    [1, 1, 5].map(|v| d.bs(v)); // mm, turned by 90 degrees, plot the layout
-    [0.0; 4].map(|v| d.bd(v)); // plot window
+    [0.0; 2].into_iter().for_each(|v| d.bd(v)); // plot origin
+    [1, 1, 5].into_iter().for_each(|v| d.bs(v)); // mm, turned by 90 degrees, plot the layout
+    [0.0; 4].into_iter().for_each(|v| d.bd(v)); // plot window
     d.tv(""); // plot view
-    [1.0; 2].map(|v| d.bd(v)); // plot scale
+    [1.0; 2].into_iter().for_each(|v| d.bd(v)); // plot scale
     d.tv(""); // style sheet
     d.bs(16);
-    [1.0, 0.0, 0.0].map(|v| d.bd(v)); // scale factor, image origin
+    [1.0, 0.0, 0.0].into_iter().for_each(|v| d.bd(v)); // scale factor, image origin
     d.tv(name);
     d.bl(tab);
     d.bs(1);
-    [0.0; 3].map(|v| d.bd(v)); // UCS origin
-    [-10.0, -10.0, 410.0, 287.0].map(|v| d.rd(v)); // limits
-    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(|v| d.bd(v)); // insertion point, UCS axes, elevation
+    [0.0; 3].into_iter().for_each(|v| d.bd(v)); // UCS origin
+    [-10.0, -10.0, 410.0, 287.0].into_iter().for_each(|v| d.rd(v)); // limits
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0].into_iter().for_each(|v| d.bd(v)); // insertion point, UCS axes, elevation
     d.bs(0);
-    [0.0; 6].map(|v| d.bd(v)); // extents
+    [0.0; 6].into_iter().for_each(|v| d.bd(v)); // extents
     let mut h = Bits::default();
     // owner, dictionary, block, last viewport, two UCS
-    [(4, 0), (3, 0), (4, block), (4, 0), (5, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    [(4, 0), (3, 0), (4, block), (4, 0), (5, 0), (5, 0)].into_iter().for_each(|(c, v)| h.h(c, v));
     object(82, handle, d, h)
 }
 
