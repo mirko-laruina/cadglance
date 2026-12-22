@@ -1,0 +1,254 @@
+//! Loads a small drawing written here bit by bit, from the ODA spec, in the 2000 format (AC1015).
+
+use cadglance::crc::crc8;
+use cadglance::drawing::Drawing;
+use cadglance::entities::Kind;
+use cadglance::geom::Scene;
+
+const LAYER: u64 = 0x10;
+const MODEL_SPACE: u64 = 0x20;
+const LINE: u64 = 0x21;
+const CIRCLE: u64 = 0x22;
+const INSERT: u64 = 0x23;
+const DOOR: u64 = 0x30;
+const DOOR_LINE: u64 = 0x31;
+
+/// Bit writer (spec ch. 2), most significant bit first.
+#[derive(Default)]
+struct Bits(Vec<bool>);
+
+impl Bits {
+    fn raw(&mut self, v: u8, n: usize) {
+        self.0.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        b.iter().for_each(|&x| self.raw(x, 8));
+    }
+    fn b(&mut self, v: bool) {
+        self.0.push(v);
+    }
+    fn bs(&mut self, v: u16) {
+        self.raw(0, 2);
+        self.bytes(&v.to_le_bytes());
+    }
+    fn bl(&mut self, v: u32) {
+        self.raw(0, 2);
+        self.bytes(&v.to_le_bytes());
+    }
+    fn rd(&mut self, v: f64) {
+        self.bytes(&v.to_le_bytes());
+    }
+    fn bd(&mut self, v: f64) {
+        self.raw(0, 2);
+        self.rd(v);
+    }
+    /// DD, written in full (code 11).
+    fn dd(&mut self, v: f64) {
+        self.raw(3, 2);
+        self.rd(v);
+    }
+    fn h(&mut self, code: u8, handle: u64) {
+        let n = if handle == 0 { 0 } else { 1 };
+        self.raw(code << 4 | n, 8);
+        self.bytes(&[handle as u8][..n as usize]);
+    }
+    fn tv(&mut self, s: &str) {
+        self.bs(s.len() as u16);
+        self.bytes(s.as_bytes());
+    }
+    fn into_bytes(self) -> Vec<u8> {
+        self.0.chunks(8).map(|c| c.iter().enumerate().fold(0, |a, (i, &b)| a | (b as u8) << (7 - i))).collect()
+    }
+}
+
+/// Object record (spec 20.1): size, type, data size in bits, handle, no EED, data, handles, CRC.
+fn object(kind: u16, handle: u64, data: Bits, handles: Bits) -> Vec<u8> {
+    let mut head = Bits::default();
+    head.h(0, handle);
+    head.bs(0);
+    let mut o = Bits::default();
+    o.bs(kind);
+    let data_bits = o.0.len() + 32 + head.0.len() + data.0.len();
+    o.bytes(&(data_bits as u32).to_le_bytes());
+    o.0.extend(head.0.into_iter().chain(data.0).chain(handles.0));
+    let body = o.into_bytes();
+    let mut out = (body.len() as u16).to_le_bytes().to_vec();
+    out.extend(body);
+    let crc = crc8(0xC0C1, &out);
+    out.extend(crc.to_le_bytes());
+    out
+}
+
+fn layer(handle: u64, name: &str, color: u16) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bl(0); // reactors
+    d.tv(name);
+    d.b(false);
+    d.bs(0);
+    d.b(false);
+    d.bs(0); // flags
+    d.bs(color);
+    let mut h = Bits::default();
+    [(4, 0), (3, 0), (5, 0), (5, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    object(51, handle, d, h)
+}
+
+fn block(handle: u64, name: &str, first: u64, last: u64) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.bl(0); // reactors
+    d.tv(name);
+    d.b(false);
+    d.bs(0);
+    d.b(false);
+    d.raw(0, 5); // anonymous, has attdefs, xref, overlaid, loaded
+    [0.0; 3].map(|v| d.bd(v)); // base point
+    d.tv(""); // xref path
+    d.bytes(&[0]); // no insert counts
+    d.tv(""); // description
+    d.bl(0); // preview size
+    let mut h = Bits::default();
+    // owner, dictionary, NULL, BLOCK, first, last, ENDBLK, layout
+    [(4, 0), (3, 0), (5, 0), (3, 0), (4, first), (4, last), (3, 0), (5, 0)].map(|(c, v)| h.h(c, v));
+    object(49, handle, d, h)
+}
+
+/// Entity on `LAYER`: common data (spec 20.4.1), its own data, common handles, its own handles.
+fn entity(kind: u16, handle: u64, owner: u64, next: u64, own: Bits, own_handles: &[(u8, u64)]) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.b(false); // no graphics
+    d.raw(0, 2); // the owner handle is stored
+    d.bl(0); // reactors
+    d.b(false); // previous and next are stored
+    d.bs(256); // color by layer
+    d.bd(1.0); // linetype scale
+    d.raw(0, 4); // linetype and plot style by layer
+    d.bs(0); // visible
+    d.bytes(&[29]); // line weight by layer
+    d.0.extend(own.0);
+    let mut h = Bits::default();
+    [(4, owner), (3, 0), (4, 0), (4, next), (5, LAYER)].map(|(c, v)| h.h(c, v));
+    own_handles.iter().for_each(|&(c, v)| h.h(c, v));
+    object(kind, handle, d, h)
+}
+
+fn line(handle: u64, owner: u64, next: u64, a: [f64; 2], b: [f64; 2]) -> Vec<u8> {
+    let mut d = Bits::default();
+    d.b(true); // z is 0
+    d.rd(a[0]);
+    d.dd(b[0]);
+    d.rd(a[1]);
+    d.dd(b[1]);
+    d.b(true); // thickness 0
+    d.b(true); // extrusion 0,0,1
+    entity(19, handle, owner, next, d, &[])
+}
+
+fn circle(handle: u64, owner: u64, next: u64, center: [f64; 2], radius: f64) -> Vec<u8> {
+    let mut d = Bits::default();
+    [center[0], center[1], 0.0, radius].map(|v| d.bd(v));
+    d.b(true);
+    d.b(true);
+    entity(18, handle, owner, next, d, &[])
+}
+
+fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
+    let mut d = Bits::default();
+    [at[0], at[1], 0.0].map(|v| d.bd(v));
+    d.raw(3, 2); // scale 1,1,1
+    [0.0, 0.0, 0.0, 1.0].map(|v| d.bd(v)); // rotation, extrusion
+    d.b(false); // no attributes
+    entity(7, handle, owner, 0, d, &[(5, block)])
+}
+
+/// The whole file: section locators, objects, classes (none), object map (spec ch. 3, 10, 23).
+fn drawing() -> Vec<u8> {
+    let objects = [
+        (LAYER, layer(LAYER, "WALLS", 1)),
+        (MODEL_SPACE, block(MODEL_SPACE, "*Model_Space", LINE, INSERT)),
+        (LINE, line(LINE, MODEL_SPACE, CIRCLE, [0.0, 0.0], [100.0, 50.0])),
+        (CIRCLE, circle(CIRCLE, MODEL_SPACE, INSERT, [40.0, 30.0], 12.5)),
+        (INSERT, insert(INSERT, MODEL_SPACE, DOOR, [200.0, 10.0])),
+        (DOOR, block(DOOR, "DOOR", DOOR_LINE, DOOR_LINE)),
+        (DOOR_LINE, line(DOOR_LINE, DOOR, 0, [0.0, 0.0], [0.0, 9.0])),
+    ];
+    let mut body = Vec::new();
+    let mut map = Vec::new();
+    let (mut last_handle, mut last_at) = (0, 0);
+    for (handle, bytes) in objects {
+        let at = 0x100 + body.len();
+        // handle and offset deltas, as modular chars: 7 bits per byte, 6 in the last one (sign bit)
+        let delta = at - last_at;
+        map.extend([(handle - last_handle) as u8, delta as u8 | 0x80, (delta >> 7) as u8]);
+        (last_handle, last_at) = (handle, at);
+        body.extend(bytes);
+    }
+
+    let mut classes =
+        vec![0x8D, 0xA1, 0xC4, 0xB8, 0xC4, 0xA9, 0xF8, 0xC5, 0xC0, 0xDC, 0xF4, 0x5F, 0xE7, 0xCF, 0xB6, 0x8A];
+    classes.extend([0; 6]); // size 0, CRC
+
+    let mut handles = ((map.len() + 2) as u16).to_be_bytes().to_vec();
+    handles.extend(map);
+    handles.extend([0, 0, 0, 2, 0, 0]); // CRC (not checked), then the empty last block
+
+    let classes_at = 0x100 + body.len();
+    let handles_at = classes_at + classes.len();
+    let mut f = b"AC1015".to_vec();
+    f.resize(0x15, 0);
+    f.extend(3u32.to_le_bytes());
+    for (n, at, size) in [(0, 0x100, 0), (1, classes_at, classes.len()), (2, handles_at, handles.len())] {
+        f.push(n);
+        f.extend((at as u32).to_le_bytes());
+        f.extend((size as u32).to_le_bytes());
+    }
+    let crc = crc8(0, &f) ^ 0xA598;
+    f.extend(crc.to_le_bytes());
+    f.extend([0x95, 0xA0, 0x4E, 0x28, 0x99, 0x82, 0x1A, 0xE5, 0x5E, 0x41, 0xE0, 0x5F, 0x9D, 0x3A, 0x4D, 0x00]);
+    f.resize(0x100, 0);
+    f.extend(body);
+    f.extend(classes);
+    f.extend(handles);
+    f
+}
+
+#[test]
+fn reads_every_object() {
+    let d = Drawing::load(&drawing(), 2).unwrap();
+    assert!(d.errors.is_empty(), "{:?}", d.errors);
+    assert_eq!(d.layers[&LAYER].name, "WALLS");
+    assert_eq!(d.blocks[&MODEL_SPACE].entities, [LINE, CIRCLE, INSERT]);
+    assert_eq!(d.blocks[&DOOR].entities, [DOOR_LINE]);
+    assert!(d.blocks.values().all(|b| b.exact));
+    assert!(d.entities.values().all(|e| e.exact && e.layer == LAYER));
+    assert!(matches!(d.entities[&LINE].kind, Kind::Line { a: [0.0, 0.0], b: [100.0, 50.0] }));
+    assert!(matches!(d.entities[&CIRCLE].kind, Kind::Circle { center: [40.0, 30.0], radius: 12.5, .. }));
+    assert!(matches!(d.entities[&INSERT].kind, Kind::Insert { block: DOOR, insert: [200.0, 10.0], .. }));
+}
+
+#[test]
+fn places_the_inserted_block() {
+    let s = Scene::build(&Drawing::load(&drawing(), 1).unwrap(), MODEL_SPACE);
+    let world = [s.bbox[0] + s.origin[0], s.bbox[1] + s.origin[1], s.bbox[2] + s.origin[0], s.bbox[3] + s.origin[1]];
+    assert_eq!(world, [0.0, 0.0, 200.0, 50.0]); // the door line is at x = 200
+    assert_eq!(s.blocks.len(), 2);
+}
+
+#[test]
+fn truncated_file_is_an_error() {
+    let f = drawing();
+    for n in 0..f.len() {
+        assert!(Drawing::load(&f[..n], 1).is_err(), "cut at {n}");
+    }
+}
+
+#[test]
+fn damaged_file_does_not_crash() {
+    let f = drawing();
+    for i in 0..f.len() {
+        let mut bad = f.clone();
+        bad[i] ^= 0xFF;
+        if let Ok(d) = Drawing::load(&bad, 1) {
+            Scene::build(&d, MODEL_SPACE);
+        }
+    }
+}
