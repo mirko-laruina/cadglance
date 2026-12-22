@@ -161,7 +161,36 @@ fn insert(handle: u64, owner: u64, block: u64, at: [f64; 2]) -> Vec<u8> {
     entity(7, handle, owner, 0, d, &[(5, block)])
 }
 
-/// The whole file: section locators, objects, classes (none), object map (spec ch. 3, 10, 23).
+/// Header variables of the 2000 format up to INSUNITS (spec ch. 9), as type and count. Only INSUNITS has a meaning here.
+fn header(insunits: u16) -> Vec<u8> {
+    let mut d = Bits::default();
+    let space = "d9 R4 d10 h2 s h d18";
+    let fields = format!(
+        "d4 t4 l2 h b20 s27 d21 t l8 s h6 d {space} {space} t2 d9 b6 s3 d9 b s b4 s14 b2 s4 b s h5 s2 h13 s2 t2 h3 l"
+    );
+    for f in fields.split(' ') {
+        for _ in 0..f[1..].parse().unwrap_or(1) {
+            match &f[..1] {
+                "b" => d.b(true),
+                "s" => d.bs(3),
+                "l" => d.bl(7),
+                "d" => d.bd(1.5),
+                "R" => d.rd(1.5),
+                "t" => d.tv("ab"),
+                _ => d.h(5, 1),
+            }
+        }
+    }
+    d.bs(insunits);
+    d.bs(0); // CEPSNTYPE
+    let data = d.into_bytes();
+    let mut out = vec![0xCF, 0x7B, 0x1F, 0x23, 0xFD, 0xDE, 0x38, 0xA9, 0x5F, 0x7C, 0x68, 0xB8, 0x4E, 0x6D, 0x33, 0x5F];
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+/// The whole file: section locators, objects, header variables, classes (none), object map (spec ch. 3, 9, 10, 23).
 fn drawing() -> Vec<u8> {
     let objects = [
         (LAYER, layer(LAYER, "WALLS", 1)),
@@ -192,12 +221,14 @@ fn drawing() -> Vec<u8> {
     handles.extend(map);
     handles.extend([0, 0, 0, 2, 0, 0]); // CRC (not checked), then the empty last block
 
-    let classes_at = 0x100 + body.len();
+    let header = header(4);
+    let header_at = 0x100 + body.len();
+    let classes_at = header_at + header.len();
     let handles_at = classes_at + classes.len();
     let mut f = b"AC1015".to_vec();
     f.resize(0x15, 0);
     f.extend(3u32.to_le_bytes());
-    for (n, at, size) in [(0, 0x100, 0), (1, classes_at, classes.len()), (2, handles_at, handles.len())] {
+    for (n, at, size) in [(0, header_at, header.len()), (1, classes_at, classes.len()), (2, handles_at, handles.len())] {
         f.push(n);
         f.extend((at as u32).to_le_bytes());
         f.extend((size as u32).to_le_bytes());
@@ -207,6 +238,7 @@ fn drawing() -> Vec<u8> {
     f.extend([0x95, 0xA0, 0x4E, 0x28, 0x99, 0x82, 0x1A, 0xE5, 0x5E, 0x41, 0xE0, 0x5F, 0x9D, 0x3A, 0x4D, 0x00]);
     f.resize(0x100, 0);
     f.extend(body);
+    f.extend(header);
     f.extend(classes);
     f.extend(handles);
     f
@@ -216,6 +248,7 @@ fn drawing() -> Vec<u8> {
 fn reads_every_object() {
     let d = Drawing::load(&drawing(), 2).unwrap();
     assert!(d.errors.is_empty(), "{:?}", d.errors);
+    assert_eq!(d.unit, "mm");
     assert_eq!(d.layers[&LAYER].name, "WALLS");
     assert_eq!(d.blocks[&MODEL_SPACE].entities, [LINE, CIRCLE, INSERT]);
     assert_eq!(d.blocks[&DOOR].entities, [DOOR_LINE]);

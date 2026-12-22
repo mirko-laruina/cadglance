@@ -59,6 +59,8 @@ pub struct BlockDraw {
 }
 
 pub struct Scene {
+    /// Symbol of the drawing unit, "" when unknown.
+    pub unit: &'static str,
     /// Line vertices (x, y), 2 per segment, relative to each block's own center.
     pub positions: Vec<f32>,
     /// RGBA per line vertex (alpha = color mode, see MODE_*).
@@ -452,6 +454,7 @@ impl Scene {
         let origin = [(world[0] + world[2]) / 2.0, (world[1] + world[3]) / 2.0];
 
         let mut scene = Scene {
+            unit: d.unit,
             positions: Vec::new(),
             colors: Vec::new(),
             fill_positions: Vec::new(),
@@ -564,7 +567,8 @@ impl Scene {
             .collect();
         let centers: Vec<String> = self.centers.iter().map(|c| format!("[{},{}]", c[0], c[1])).collect();
         format!(
-            "{{\"origin\":[{},{}],\"centers\":[{}],\"bbox\":[{},{},{},{}],\"blocks\":[{}],\"segments\":{},\"triangles\":{},\"vertices\":{},\"instances\":{},\"texts\":[{}],\"styles\":{{{}}},\"layers\":[{}],\"layer0\":{}}}",
+            "{{\"unit\":\"{}\",\"origin\":[{},{}],\"centers\":[{}],\"bbox\":[{},{},{},{}],\"blocks\":[{}],\"segments\":{},\"triangles\":{},\"vertices\":{},\"instances\":{},\"texts\":[{}],\"styles\":{{{}}},\"layers\":[{}],\"layer0\":{}}}",
+            self.unit,
             self.origin[0],
             self.origin[1],
             centers.join(","),

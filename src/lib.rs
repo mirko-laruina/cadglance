@@ -7,6 +7,7 @@ pub mod compress21;
 pub mod container;
 pub mod crc;
 pub mod handles;
+pub mod header;
 pub mod objects;
 pub mod classes;
 pub mod drawing;

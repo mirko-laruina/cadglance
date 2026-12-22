@@ -440,7 +440,7 @@ enum TailHandles {
     Viewport { frozen: usize },
 }
 
-fn cmc(r: &mut Bits, s: Option<&mut Bits>, ver: Version) -> Result<()> {
+pub(crate) fn cmc(r: &mut Bits, s: Option<&mut Bits>, ver: Version) -> Result<()> {
     r.bs()?;
     if ver <= Version::R2000 {
         return Ok(());

@@ -925,6 +925,9 @@ function setTool(t) {
 }
 
 const fmt = (v, d = 3) => Number.isFinite(v) ? v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
+// With the unit of the drawing, when the file declares one.
+const fmtLen = (v) => fmt(v) + (meta.unit && ` ${meta.unit}`);
+const fmtArea = (v) => fmtLen(v) + (meta.unit && "²");
 const absP = (p) => [p[0] + meta.origin[0], p[1] + meta.origin[1]];
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const polyArea = (pts) => Math.abs(pts.reduce((a, p, i) => { const q = pts[(i + 1) % pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
@@ -975,7 +978,7 @@ function drawOverlay() {
     if (pts.length > 2) {
       const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
       const s = toScreen(cx, cy);
-      label(`A ${fmt(polyArea(pts))}   P ${fmt(polyLen(pts, true))}`, s[0], s[1]);
+      label(`A ${fmtArea(polyArea(pts))}   P ${fmtLen(polyLen(pts, true))}`, s[0], s[1]);
     }
   };
   for (const a of areas) drawArea(a.pts, true);
@@ -988,7 +991,7 @@ function drawOverlay() {
     octx.beginPath(); octx.moveTo(sa[0], sa[1]); octx.lineTo(sb[0], sb[1]); octx.stroke(); octx.setLineDash([]);
     dot(a); dot(b);
     const dx = b[0] - a[0], dy = b[1] - a[1];
-    label(`${fmt(Math.hypot(dx, dy))}   ΔX ${fmt(dx)}   ΔY ${fmt(dy)}   ${fmt(Math.atan2(dy, dx) * 180 / Math.PI, 2)}°`,
+    label(`${fmtLen(Math.hypot(dx, dy))}   ΔX ${fmtLen(dx)}   ΔY ${fmtLen(dy)}   ${fmt(Math.atan2(dy, dx) * 180 / Math.PI, 2)}°`,
       (sa[0] + sb[0]) / 2, (sa[1] + sb[1]) / 2 - 14 * k);
   };
   for (const m of measures) drawMeasure(m.a, m.b, true);
@@ -1031,8 +1034,8 @@ function updateStatus() {
 // ---------- properties panel ----------
 function renderMeasureList() {
   const items = [
-    ...measures.map((m, i) => [`Distance ${fmt(Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]))}`, () => measures.splice(i, 1)]),
-    ...areas.map((a, i) => [`Area ${fmt(polyArea(a.pts))} · perimeter ${fmt(polyLen(a.pts, true))}`, () => areas.splice(i, 1)]),
+    ...measures.map((m, i) => [`Distance ${fmtLen(Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]))}`, () => measures.splice(i, 1)]),
+    ...areas.map((a, i) => [`Area ${fmtArea(polyArea(a.pts))} · perimeter ${fmtLen(polyLen(a.pts, true))}`, () => areas.splice(i, 1)]),
   ];
   const box = $("measures");
   if (!items.length) { box.innerHTML = ""; return; }
@@ -1060,8 +1063,8 @@ async function showInfo(hit) {
   const rows = info.values.map(([name, kind, v]) => {
     let txt;
     if (kind === "pt") { const p = worldPt(v); txt = `${fmt(p[0])}<br>${fmt(p[1])}`; }
-    else if (kind === "len") txt = fmt(v * s);
-    else if (kind === "area") txt = fmt(v * s * s);
+    else if (kind === "len") txt = fmtLen(v * s);
+    else if (kind === "area") txt = fmtArea(v * s * s);
     else if (kind === "ang") txt = fmt(((v + rotDeg) % 360 + 360) % 360, 2) + "°";
     else if (kind === "num") txt = fmt(v, Number.isInteger(v) ? 0 : 3);
     else txt = esc(v).replace(/\n/g, "<br>");
@@ -1074,7 +1077,7 @@ async function showInfo(hit) {
     <tr><td>Color</td><td>${esc(info.color)}</td></tr>
     <tr><td>Handle</td><td>${esc(info.handle)}</td></tr>
     ${rows.join("")}
-    ${drawn !== null ? `<tr><td>Drawn length</td><td>${fmt(drawn)}</td></tr>` : ""}
+    ${drawn !== null ? `<tr><td>Drawn length</td><td>${fmtLen(drawn)}</td></tr>` : ""}
   </table>
   ${Math.abs(s - 1) > 1e-9 || meta.blocks[bi][5] > 1 ? `<p class="muted">Element inside a block: values converted to drawing coordinates (scale ${fmt(s, 4)}).</p>` : ""}
   ${li >= 0 ? `<div class="row" style="margin-top:8px"><button class="btn outline" id="pHide">Hide layer</button><button class="btn outline" id="pIso">Show only this layer</button></div>` : ""}`;

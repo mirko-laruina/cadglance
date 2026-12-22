@@ -7,6 +7,7 @@ use crate::classes::{Class, parse_classes};
 use crate::container::{Container, Result, Version};
 use crate::entities::{Entity, Kind, entity_next, parse_entity};
 use crate::handles::parse_object_map;
+use crate::header::parse_unit;
 use crate::objects::{Color, Frame, cmc_color, obj_common, obj_common_handles, tv};
 
 pub const TYPE_BLOCK_HEADER: u16 = 49;
@@ -68,6 +69,8 @@ pub struct Timings {
 
 pub struct Drawing {
     pub version: String,
+    /// Symbol of the drawing unit ("mm"), "" when the file declares none or the header is not readable.
+    pub unit: &'static str,
     pub classes: Vec<Class>,
     /// Object type code for every handle.
     pub types: HashMap<u64, u16>,
@@ -191,6 +194,7 @@ impl Drawing {
         let objects = c.section("AcDb:AcDbObjects", threads)?;
         let handles = c.section("AcDb:Handles", 1)?;
         let classes = parse_classes(&c.section("AcDb:Classes", 1)?, c.ver)?;
+        let unit = c.section("AcDb:Header", 1).and_then(|h| parse_unit(&h, c.ver, c.maint_version)).unwrap_or("");
         let decompress = t1.elapsed();
 
         let t2 = Instant::now();
@@ -233,6 +237,7 @@ impl Drawing {
         let t4 = Instant::now();
         let mut d = Drawing {
             version: c.version.clone(),
+            unit,
             classes,
             types: HashMap::with_capacity(map.len()),
             blocks: HashMap::new(),

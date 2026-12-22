@@ -834,6 +834,17 @@ fn fmt(v: f64, d: usize) -> String {
     if frac.is_empty() { format!("{sign}{grouped}") } else { format!("{sign}{grouped}.{frac}") }
 }
 
+/// Length with the unit of the drawing, when the file declares one.
+fn fmt_len(v: f64, unit: &str) -> String {
+    let s = fmt(v, 3);
+    if unit.is_empty() { s } else { format!("{s} {unit}") }
+}
+
+fn fmt_area(v: f64, unit: &str) -> String {
+    let s = fmt_len(v, unit);
+    if unit.is_empty() { s } else { s + "²" }
+}
+
 // world (relative to origin) <-> screen points
 struct Xform {
     rect: Rect,
@@ -1389,8 +1400,8 @@ impl App {
                             let w = apply(&m, q[0] - c[0], q[1] - c[1]);
                             format!("{}\n{}", fmt(w[0] + o[0], 3), fmt(w[1] + o[1], 3))
                         }
-                        InfoValue::Len(x) => fmt(x * s, 3),
-                        InfoValue::Area(x) => fmt(x * s * s, 3),
+                        InfoValue::Len(x) => fmt_len(x * s, d.scene.unit),
+                        InfoValue::Area(x) => fmt_area(x * s * s, d.scene.unit),
                         InfoValue::Ang(x) => format!("{}°", fmt(((x + rot) % 360.0 + 360.0) % 360.0, 2)),
                         InfoValue::Num(x) => fmt(*x, if x.fract() == 0.0 { 0 } else { 3 }),
                         InfoValue::Text(t) => t.clone(),
@@ -1399,7 +1410,7 @@ impl App {
                 }
                 if !segs.is_empty() {
                     let drawn: f64 = segs.iter().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
-                    rows.push(("Drawn length".into(), fmt(drawn, 3)));
+                    rows.push(("Drawn length".into(), fmt_len(drawn, d.scene.unit)));
                 }
                 kv_table(ui, p, &rows);
                 if (s - 1.0).abs() > 1e-9 || d.scene.blocks[*batch].inst_count > 1 {
@@ -1442,12 +1453,13 @@ impl App {
         if !d.measures.is_empty() || !d.areas.is_empty() {
             section(ui, p, "Measurements");
             let mut remove: Option<(bool, usize)> = None;
+            let unit = d.scene.unit;
             let items: Vec<(bool, usize, String)> = d
                 .measures
                 .iter()
                 .enumerate()
-                .map(|(i, m)| (false, i, format!("Distance {}", fmt((m[1][0] - m[0][0]).hypot(m[1][1] - m[0][1]), 3))))
-                .chain(d.areas.iter().enumerate().map(|(i, a)| (true, i, format!("Area {} · perimeter {}", fmt(poly_area(a), 3), fmt(poly_perimeter(a), 3)))))
+                .map(|(i, m)| (false, i, format!("Distance {}", fmt_len((m[1][0] - m[0][0]).hypot(m[1][1] - m[0][1]), unit))))
+                .chain(d.areas.iter().enumerate().map(|(i, a)| (true, i, format!("Area {} · perimeter {}", fmt_area(poly_area(a), unit), fmt_len(poly_perimeter(a), unit)))))
                 .collect();
             for (is_area, i, text) in items {
                 hline(ui, p);
@@ -2057,6 +2069,7 @@ impl App {
                 quad(q, Stroke::new(2.5, sel));
             }
         }
+        let unit = d.scene.unit;
         let area_shape = |pts: &[P2], done: bool| {
             let sp: Vec<Pos2> = pts.iter().map(|q| xf.to_screen(*q)).collect();
             // one mesh, not one shape per triangle: no antialiasing seams
@@ -2080,7 +2093,7 @@ impl App {
             if pts.len() > 2 {
                 let c = pts.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0], a[1] + q[1]]);
                 let c = [c[0] / pts.len() as f64, c[1] / pts.len() as f64];
-                label(xf.to_screen(c), format!("A {}   P {}", fmt(poly_area(pts), 3), fmt(poly_perimeter(pts), 3)));
+                label(xf.to_screen(c), format!("A {}   P {}", fmt_area(poly_area(pts), unit), fmt_len(poly_perimeter(pts), unit)));
             }
         };
         for a in &d.areas {
@@ -2106,7 +2119,7 @@ impl App {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             label(
                 pos2((sa.x + sb.x) / 2.0, (sa.y + sb.y) / 2.0 - 14.0 * k),
-                format!("{}   ΔX {}   ΔY {}   {}°", fmt(dx.hypot(dy), 3), fmt(dx, 3), fmt(dy, 3), fmt(dy.atan2(dx).to_degrees(), 2)),
+                format!("{}   ΔX {}   ΔY {}   {}°", fmt_len(dx.hypot(dy), unit), fmt_len(dx, unit), fmt_len(dy, unit), fmt(dy.atan2(dx).to_degrees(), 2)),
             );
         };
         for m in &d.measures {
